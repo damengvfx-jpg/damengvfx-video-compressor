@@ -17,8 +17,8 @@ jobs:
             label: Intel芯片
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -31,7 +31,7 @@ jobs:
       - run: npm ci
       - run: node scripts/fetch-binaries.mjs ${{ matrix.target }}
       - run: npx tauri build --target ${{ matrix.target }} --bundles dmg
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: 大萌VFX-视频处理压缩-${{ matrix.label }}
           path: target/${{ matrix.target }}/release/bundle/dmg/*.dmg
