@@ -53,6 +53,8 @@ pub fn command(name: &str) -> Command {
 pub fn hwaccel_args(enabled: bool) -> Vec<String> {
     if enabled && cfg!(target_os = "macos") {
         vec!["-hwaccel".into(), "videotoolbox".into()]
+    } else if enabled && cfg!(windows) {
+        vec!["-hwaccel".into(), "d3d11va".into()]
     } else {
         Vec::new()
     }

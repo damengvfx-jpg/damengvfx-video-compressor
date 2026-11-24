@@ -72,7 +72,7 @@ if (plat) {
   }
 } else if (target === "x86_64-pc-windows-msvc") {
   const zip = join(tmp, "ffmpeg-win.zip");
-  await download("https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-win64-gpl-7.1.zip", zip);
+  await download("https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-8.1.zip", zip);
   unzip(zip, join(tmp, "win"));
   install(findFile(join(tmp, "win"), "ffmpeg.exe"), "ffmpeg");
   install(findFile(join(tmp, "win"), "ffprobe.exe"), "ffprobe");

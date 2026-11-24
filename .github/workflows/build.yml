@@ -1,4 +1,4 @@
-name: 打包 macOS 安装包
+name: 打包安装包
 
 on:
   push:
@@ -12,10 +12,18 @@ jobs:
       matrix:
         include:
           - target: aarch64-apple-darwin
-            label: Apple芯片
+            label: Mac-Apple芯片
+            os: macos-15
+            bundle: dmg
           - target: x86_64-apple-darwin
-            label: Intel芯片
-    runs-on: macos-15
+            label: Mac-Intel芯片
+            os: macos-15
+            bundle: dmg
+          - target: x86_64-pc-windows-msvc
+            label: Windows-64位
+            os: windows-2022
+            bundle: nsis
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -30,8 +38,8 @@ jobs:
           key: ${{ matrix.target }}
       - run: npm ci
       - run: node scripts/fetch-binaries.mjs ${{ matrix.target }}
-      - run: npx tauri build --target ${{ matrix.target }} --bundles dmg
+      - run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }}
       - uses: actions/upload-artifact@v5
         with:
           name: Dameng-VFX-${{ matrix.label }}
-          path: target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          path: target/${{ matrix.target }}/release/bundle/${{ matrix.bundle }}/*.${{ matrix.bundle == 'dmg' && 'dmg' || 'exe' }}

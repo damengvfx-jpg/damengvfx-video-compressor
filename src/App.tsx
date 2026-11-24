@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useMemo, useRef, useState, type VideoHTMLAttributes } from "react";
+import Hls from "hls.js";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -12,7 +13,7 @@ import { LogoMark } from "./components/Logo";
 import { Timeline, type Lane, type Marker } from "./components/Timeline";
 import wechatQr from "./assets/wechat.jpg";
 
-const APP_VERSION = "0.2.4";
+const APP_VERSION = "0.3.0";
 
 function camMeta(i: MediaInfo) {
   const v = i.video;
@@ -654,7 +655,7 @@ export default function App() {
               <div className="pane main" data-slot="main" onClick={togglePlay}>
                 <Still img={mainStill} />
                 {live && (
-                  <video
+                  <HlsVideo
                     ref={liveMain}
                     className={`live ${playing ? "on" : ""}`}
                     src={live.main}
@@ -675,7 +676,7 @@ export default function App() {
                     {auxError ? <span className="bad">{auxError}</span> : <><span className="spinner" /><span>正在读取{AUX}…</span></>}
                   </div>
                 )}
-                {live?.aux && <video ref={liveAux} className={`live ${playing ? "on" : ""}`} src={live.aux} muted autoPlay playsInline />}
+                {live?.aux && <HlsVideo ref={liveAux} className={`live ${playing ? "on" : ""}`} src={live.aux} muted autoPlay playsInline />}
                 {auxOut && aux && !playing && <div className="pane-off">此时间点{AUX}还没开机或已关机</div>}
                 <span className="pane-tag aux">{AUX}{audioAux && " · 声音"}{!sync && aux && " · 未同步"}</span>
               </div>
@@ -984,6 +985,34 @@ export default function App() {
     </div>
   );
 }
+
+/** Live HLS preview: native on macOS (WebKit), hls.js on Windows (WebView2). */
+const HlsVideo = forwardRef<HTMLVideoElement, VideoHTMLAttributes<HTMLVideoElement> & { src: string }>(({ src, ...rest }, ref) => {
+  const el = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    const v = el.current;
+    if (!v) return;
+    if (v.canPlayType("application/vnd.apple.mpegurl") || !Hls.isSupported()) {
+      v.src = src;
+      return;
+    }
+    const hls = new Hls({ startPosition: 0, liveSyncDurationCount: 1, maxBufferLength: 10, backBufferLength: 10 });
+    hls.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) v.dispatchEvent(new Event("error")); });
+    hls.loadSource(src);
+    hls.attachMedia(v);
+    return () => hls.destroy();
+  }, [src]);
+  return (
+    <video
+      {...rest}
+      ref={(n) => {
+        el.current = n;
+        if (typeof ref === "function") ref(n);
+        else if (ref) ref.current = n;
+      }}
+    />
+  );
+});
 
 function Still({ img }: { img: string | null }) {
   return (
