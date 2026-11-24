@@ -62,6 +62,9 @@ export const api = {
   autoTrim: (path: string, audioStreams: number[], start: number, end: number) =>
     invoke<AutoTrim>("auto_trim", { path, audioStreams, start, end }),
   frame: (path: string, t: number) => invoke<string>("get_frame", { path, t }),
+  liveStart: (mainPath: string, mainStreams: number[], aux: AuxCamera | null, audioFromAux: boolean, t: number) =>
+    invoke<{ main: string; aux: string | null }>("live_start", { mainPath, mainStreams, aux, audioFromAux, t }),
+  liveStop: () => invoke<void>("live_stop"),
   cancelAnalyze: () => invoke<void>("cancel_analyze"),
 };
 

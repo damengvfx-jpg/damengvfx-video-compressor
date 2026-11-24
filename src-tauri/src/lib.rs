@@ -2,7 +2,8 @@ use dmvfx_core::{
     audio::DenoiseLevel,
     autotrim::{self, AutoTrim},
     sync::{self, SyncResult},
-    export::{self, ExportJob, ExportResult, Plan},
+    export::{self, AuxCamera, ExportJob, ExportResult, Plan},
+    live,
     preview::{self, DenoisePreview},
     probe::{self, MediaInfo},
     tools, Cancel,
@@ -11,8 +12,50 @@ use serde::Serialize;
 use std::path::PathBuf;
 use tauri::{Emitter, State};
 
+struct Live {
+    child: Option<std::process::Child>,
+    gen: u64,
+}
+
+fn live_root() -> PathBuf {
+    preview::cache_dir().join("live")
+}
+
+/// Tiny HTTP server for the live HLS preview (WebKit's native HLS player needs http).
+fn start_server() -> u16 {
+    let server = tiny_http::Server::http("127.0.0.1:0").expect("preview server");
+    let port = server.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
+    std::thread::spawn(move || {
+        for req in server.incoming_requests() {
+            let url = req.url().split('?').next().unwrap_or("").trim_start_matches('/').to_string();
+            let ok = !url.contains("..") && url.split('/').count() == 2;
+            let path = live_root().join(&url);
+            let header = |k: &str, v: &str| tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()).unwrap();
+            let resp = if !ok {
+                None
+            } else if url.ends_with(".m3u8") {
+                std::fs::read_to_string(&path).ok().map(|text| {
+                    let text = text.replacen("#EXTM3U\n", "#EXTM3U\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n", 1);
+                    tiny_http::Response::from_data(text.into_bytes())
+                        .with_header(header("Content-Type", "application/vnd.apple.mpegurl"))
+                        .with_header(header("Cache-Control", "no-cache"))
+                })
+            } else {
+                std::fs::read(&path).ok().map(|b| tiny_http::Response::from_data(b).with_header(header("Content-Type", "video/mp2t")))
+            };
+            let _ = match resp {
+                Some(r) => req.respond(r.with_header(header("Access-Control-Allow-Origin", "*"))),
+                None => req.respond(tiny_http::Response::empty(404)),
+            };
+        }
+    });
+    port
+}
+
 #[derive(Default)]
 struct AppState {
+    live: std::sync::Mutex<Option<Live>>,
+    port: std::sync::OnceLock<u16>,
     export: Cancel,
     proxy: Cancel,
     proxy_aux: Cancel,
@@ -65,6 +108,75 @@ async fn get_frame(path: String, t: f64) -> CmdResult<String> {
         Ok(preview::frame(&info, t)?.to_string_lossy().to_string())
     })
     .await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveUrls {
+    main: String,
+    aux: Option<String>,
+}
+
+fn stop_live(state: &AppState) {
+    if let Some(l) = state.live.lock().unwrap().as_mut() {
+        if let Some(mut c) = l.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+#[tauri::command]
+async fn live_start(state: State<'_, AppState>, main_path: String, main_streams: Vec<usize>, aux: Option<AuxCamera>, audio_from_aux: bool, t: f64) -> CmdResult<LiveUrls> {
+    stop_live(&state);
+    let port = *state.port.get_or_init(start_server);
+    let gen = {
+        let mut g = state.live.lock().unwrap();
+        let l = g.get_or_insert(Live { child: None, gen: 0 });
+        l.gen += 1;
+        l.gen
+    };
+    let root = live_root();
+    if let Ok(rd) = std::fs::read_dir(&root) {
+        for e in rd.flatten() {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+    let dir = root.join(gen.to_string());
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let main = probe::probe(&PathBuf::from(&main_path)).map_err(err)?;
+    let auxi = match &aux {
+        Some(a) => Some(probe::probe(&a.input).map_err(err)?),
+        None => None,
+    };
+    let la = match (&aux, &auxi) {
+        (Some(a), Some(i)) => Some(live::LiveAux { info: i, streams: &a.audio_streams, alignment: a.alignment }),
+        _ => None,
+    };
+    let mut cmd = live::command(&dir, &main, &main_streams, la, audio_from_aux, t, true);
+    let child = cmd.stdin(std::process::Stdio::null()).spawn().map_err(|e| format!("无法启动预览：{e}"))?;
+    if let Some(l) = state.live.lock().unwrap().as_mut() {
+        l.child = Some(child);
+    }
+    let started = std::time::Instant::now();
+    let want_aux = aux.is_some();
+    loop {
+        if live::ready(&dir.join("main.m3u8")) && (!want_aux || live::ready(&dir.join("aux.m3u8"))) {
+            break;
+        }
+        let still_running = state.live.lock().unwrap().as_mut().map(|l| l.gen == gen && l.child.as_mut().map(|c| c.try_wait().ok().flatten().is_none()).unwrap_or(false)).unwrap_or(false);
+        if !still_running || started.elapsed().as_secs() > 15 {
+            return Err("预览启动失败".into());
+        }
+        tauri::async_runtime::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_millis(30))).await.ok();
+    }
+    let base = format!("http://127.0.0.1:{port}/{gen}");
+    Ok(LiveUrls { main: format!("{base}/main.m3u8"), aux: want_aux.then(|| format!("{base}/aux.m3u8")) })
+}
+
+#[tauri::command]
+fn live_stop(state: State<'_, AppState>) {
+    stop_live(&state);
 }
 
 #[tauri::command]
@@ -173,7 +285,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
-        .invoke_handler(tauri::generate_handler![probe_media, make_proxy, get_waveform, plan_export, denoise_preview, start_export, cancel_export, tool_status, sync_cameras, auto_trim, cancel_analyze, get_frame])
+        .invoke_handler(tauri::generate_handler![probe_media, make_proxy, get_waveform, plan_export, denoise_preview, start_export, cancel_export, tool_status, sync_cameras, auto_trim, cancel_analyze, get_frame, live_start, live_stop])
         .run(tauri::generate_context!())
         .expect("failed to start application");
 }

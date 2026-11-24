@@ -1,7 +1,7 @@
 //! Headless driver for the core pipeline, used for testing.
 //! cargo run -p dmvfx-core --example cli -- export <file> [--start s] [--end s] [--denoise light|standard|strong] [--loudnorm] [--1080] [--fast] [--out dir] [--max720 kbps]
 //! cargo run -p dmvfx-core --example cli -- probe|check720|proxy|wave|ab <file>
-use dmvfx_core::{audio::DenoiseLevel, autotrim, sync, check, export, preview, probe, spec::Profile, Cancel};
+use dmvfx_core::{audio::DenoiseLevel, autotrim, live, sync, check, export, preview, probe, spec::Profile, Cancel};
 use std::path::PathBuf;
 
 fn main() -> anyhow::Result<()> {
@@ -67,6 +67,21 @@ fn main() -> anyhow::Result<()> {
                 println!("{} kbps={} attempts={}\n{}", o.path, o.video_kbps, o.attempts, o.report.to_text());
             }
             println!("elapsed {:.1}s, pass={}", r.elapsed_secs, r.pass);
+        }
+        "live" => {
+            let out = PathBuf::from(opt("--out").unwrap());
+            std::fs::create_dir_all(&out)?;
+            let t: f64 = opt("--t").map(|x| x.parse().unwrap()).unwrap_or(0.0);
+            let auxi = opt("--aux").map(|p| probe::probe(&PathBuf::from(p))).transpose()?;
+            let aux_streams: Vec<usize> = auxi.as_ref().map(|i| i.audio.iter().take(1).map(|x| x.index).collect()).unwrap_or_default();
+            let al = sync::Alignment { offset: opt("--offset").map(|x| x.parse().unwrap()).unwrap_or(0.0), speed: 1.0 };
+            let la = auxi.as_ref().map(|i| live::LiveAux { info: i, streams: &aux_streams, alignment: al });
+            let start = std::time::Instant::now();
+            let mut child = live::command(&out, &info, &streams, la, flag("--aux-audio"), t, false).spawn()?;
+            while !live::ready(&out.join("main.m3u8")) { std::thread::sleep(std::time::Duration::from_millis(20)); }
+            println!("first segment {:.2}s", start.elapsed().as_secs_f64());
+            let st = child.wait()?;
+            println!("done {:?} in {:.1}s", st, start.elapsed().as_secs_f64());
         }
         "sync" => {
             let aux = probe::probe(&PathBuf::from(opt("--aux").unwrap()))?;

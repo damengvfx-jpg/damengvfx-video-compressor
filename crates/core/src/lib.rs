@@ -2,6 +2,7 @@ pub mod audio;
 pub mod autotrim;
 pub mod check;
 pub mod export;
+pub mod live;
 pub mod preview;
 pub mod probe;
 pub mod runner;

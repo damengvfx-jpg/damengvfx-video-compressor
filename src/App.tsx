@@ -18,7 +18,7 @@ const MAIN = "1-主机位";
 const AUX = "2-辅机位";
 const isVideo = (p: string) => VIDEO_EXT.includes(p.split(".").pop()?.toLowerCase() || "");
 
-interface Cam { info: MediaInfo; src: string; streams: number[]; peaks: number[]; noPlay: boolean }
+interface Cam { info: MediaInfo; streams: number[]; peaks: number[] }
 
 /** Still frames from the original file, for formats the system player can't decode. */
 function useStill(path: string | undefined, t: number, enabled: boolean) {
@@ -110,7 +110,14 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [src, setSrc] = useState<string | null>(null);
-  const [noPlay, setNoPlay] = useState(false);
+  const [live, setLive] = useState<{ main: string; aux: string | null; t0: number } | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const liveRef = useRef(live);
+  liveRef.current = live;
+  const liveSeq = useRef(0);
+  const liveMain = useRef<HTMLVideoElement>(null);
+  const liveAux = useRef<HTMLVideoElement>(null);
   const [streams, setStreams] = useState<number[]>([]);
   const [peaks, setPeaks] = useState<number[]>([]);
   const [inPoint, setIn] = useState(0);
@@ -155,7 +162,6 @@ export default function App() {
   const [trimBusy, setTrimBusy] = useState(false);
   const [trimError, setTrimError] = useState<string | null>(null);
   const [analyzePct, setAnalyzePct] = useState(0);
-  const auxVideo = useRef<HTMLVideoElement>(null);
   const auxSeq = useRef(0);
   const auxRef = useRef<Cam | null>(null);
   auxRef.current = aux;
@@ -164,7 +170,6 @@ export default function App() {
   const alignRef = useRef(alignment);
   alignRef.current = alignment;
 
-  const video = useRef<HTMLVideoElement>(null);
   const audioA = useRef<HTMLAudioElement>(null);
   const audioB = useRef<HTMLAudioElement>(null);
   const loadSeq = useRef(0);
@@ -186,40 +191,44 @@ export default function App() {
   const auxOut = dual && (toAux(current) < 0 || toAux(current) > (aux?.info.duration ?? 0));
 
   const auxT = aux ? Math.min(Math.max(toAux(current), 0), aux.info.duration - 0.04) : 0;
-  const mainStill = useStill(info?.path, current, !!src && noPlay);
-  const auxStill = useStill(aux?.info.path, auxT, !!aux?.noPlay && !auxOut);
+  const mainStill = useStill(info?.path, current, !!info && !playing);
+  const auxStill = useStill(aux?.info.path, auxT, !!aux && !auxOut && !playing);
 
-  useEffect(() => {
-    if (!src) return;
-    const h = setTimeout(() => {
-      const v = video.current;
-      if (v && (v.readyState < 2 || v.videoWidth === 0)) setNoPlay(true);
-    }, 5000);
-    return () => clearTimeout(h);
-  }, [src]);
-  useEffect(() => {
-    if (!aux) return;
-    const h = setTimeout(() => {
-      const v = auxVideo.current;
-      if (v && (v.readyState < 2 || v.videoWidth === 0)) setAux((c) => (c ? { ...c, noPlay: true } : c));
-    }, 5000);
-    return () => clearTimeout(h);
-  }, [aux?.src]); // eslint-disable-line react-hooks/exhaustive-deps
+  const stopLive = useCallback((keepPos = true) => {
+    liveSeq.current++;
+    const v = liveMain.current;
+    const l = liveRef.current;
+    if (keepPos && l && v) setCurrent(Math.round(Math.min(duration, l.t0 + v.currentTime) * fps) / fps);
+    v?.pause();
+    liveAux.current?.pause();
+    if (l) api.liveStop().catch(() => {});
+    setLive(null);
+    setPlaying(false);
+    setStarting(false);
+  }, [duration, fps]);
 
-  const followAux = useCallback((t: number, play: boolean) => {
-    const av = auxVideo.current;
-    const a = alignRef.current;
-    if (!av) return;
-    const want = a.offset + a.speed * t;
-    if (want < 0 || want > (av.duration || Infinity)) {
-      if (!av.paused) av.pause();
-      return;
+  const startLive = useCallback(async (t: number) => {
+    if (!info) return;
+    const seq = ++liveSeq.current;
+    setStarting(true);
+    setLiveError(null);
+    try {
+      const u = await api.liveStart(info.path, streams, dual && aux ? { input: aux.info.path, audioStreams: aux.streams, alignment } : null, audioAux, t);
+      if (seq !== liveSeq.current) return;
+      setLive({ ...u, t0: t });
+    } catch (e) {
+      if (seq === liveSeq.current) {
+        setStarting(false);
+        setLiveError(String(e));
+      }
     }
-    av.playbackRate = a.speed;
-    if (Math.abs(av.currentTime - want) > (play ? 0.12 : 0.001)) av.currentTime = want;
-    if (play && av.paused) av.play().catch(() => {});
-    if (!play && !av.paused) av.pause();
-  }, []);
+  }, [info, streams, dual, aux, alignment, audioAux]);
+
+  const now = () => (liveRef.current && liveMain.current ? liveRef.current.t0 + liveMain.current.currentTime : current);
+
+  useEffect(() => {
+    if (liveRef.current || starting) stopLive();
+  }, [alignment, audioFrom, aux?.info.path, aux?.streams, info?.path, streams]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     api.toolStatus().then(setTools).catch(() => setTools([]));
@@ -245,7 +254,6 @@ export default function App() {
     setAb(null);
     setSrc(null);
     setPeaks([]);
-    setNoPlay(false);
     try {
       const mi = await api.probe(path);
       if (seq !== loadSeq.current) return;
@@ -282,7 +290,7 @@ export default function App() {
       if (seq !== auxSeq.current) return;
       if (!mi.video) throw new Error("这个文件里没有视频画面");
       const def = defaultStreams(mi);
-      setAux({ info: mi, src: convertFileSrc(path), streams: def, peaks: [], noPlay: false });
+      setAux({ info: mi, streams: def, peaks: [] });
       api.waveform(path, def).then((p) => seq === auxSeq.current && setAux((c) => (c ? { ...c, peaks: p } : c))).catch(() => {});
     } catch (e) {
       if (seq === auxSeq.current) setAuxError(String(e));
@@ -357,19 +365,21 @@ export default function App() {
     if (!playing) return;
     let raf = 0;
     const tick = () => {
-      if (video.current) {
-        setCurrent(video.current.currentTime);
-        followAux(video.current.currentTime, true);
+      const v = liveMain.current;
+      const l = liveRef.current;
+      if (v && l) {
+        setCurrent(Math.min(duration, l.t0 + v.currentTime));
+        const a = liveAux.current;
+        if (a) {
+          if (a.paused && !v.paused) a.play().catch(() => {});
+          if (Math.abs(a.currentTime - v.currentTime) > 0.08) a.currentTime = v.currentTime;
+        }
       }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [playing, followAux]);
-
-  useEffect(() => {
-    if (!playing) followAux(video.current?.currentTime ?? current, false);
-  }, [alignment, aux?.src]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [playing, duration]);
 
   useEffect(() => {
     if (!valid) return;
@@ -378,34 +388,29 @@ export default function App() {
   }, [valid?.[0], valid?.[1]]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const seek = useCallback((t: number) => {
-    const v = video.current;
-    const nt = Math.min(Math.max(0, t), duration);
-    if (v) v.currentTime = nt;
-    setCurrent(nt);
-    followAux(nt, false);
-  }, [duration, followAux]);
+    if (liveRef.current || starting) stopLive(false);
+    setCurrent(Math.min(Math.max(0, t), duration));
+  }, [duration, starting, stopLive]);
 
   const togglePlay = useCallback(() => {
-    const v = video.current;
-    if (!v || !src) return;
-    if (v.paused) v.play();
-    else v.pause();
-  }, [src]);
+    if (!info) return;
+    if (liveRef.current || starting) stopLive();
+    else startLive(current >= duration - 0.1 ? 0 : current);
+  }, [info, starting, stopLive, startLive, current, duration]);
 
   const step = useCallback((frames: number) => {
-    const v = video.current;
-    v?.pause();
-    seek(snap((v?.currentTime ?? current) + frames / fps));
-  }, [seek, snap, fps, current]);
+    const t = now();
+    seek(snap(t + frames / fps));
+  }, [seek, snap, fps, current]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const markIn = useCallback(() => {
-    const t = snap(video.current?.currentTime ?? current);
+    const t = snap(now());
     setIn(Math.min(t, outPoint - 1));
-  }, [snap, current, outPoint]);
+  }, [snap, current, outPoint]); // eslint-disable-line react-hooks/exhaustive-deps
   const markOut = useCallback(() => {
-    const t = snap(video.current?.currentTime ?? current);
+    const t = snap(now());
     setOut(Math.max(t, inPoint + 1));
-  }, [snap, current, inPoint]);
+  }, [snap, current, inPoint]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -427,7 +432,7 @@ export default function App() {
 
   const runAb = async () => {
     if (!info) return;
-    video.current?.pause();
+    stopLive();
     setAbBusy(true);
     setAbError(null);
     try {
@@ -468,7 +473,7 @@ export default function App() {
 
   const startExport = async () => {
     if (!info) return;
-    video.current?.pause();
+    stopLive();
     audioA.current?.pause();
     audioB.current?.pause();
     setAbPlaying(false);
@@ -498,7 +503,7 @@ export default function App() {
 
   const runSync = async () => {
     if (!info || !aux) return;
-    video.current?.pause();
+    stopLive();
     setSyncBusy(true);
     setSyncError(null);
     setAnalyzePct(0);
@@ -523,7 +528,7 @@ export default function App() {
 
   const runAutoTrim = async () => {
     if (!info) return;
-    video.current?.pause();
+    stopLive();
     setTrimBusy(true);
     setTrimError(null);
     setAnalyzePct(0);
@@ -606,7 +611,7 @@ export default function App() {
               <i />{toolsMissing ? "压制引擎缺失" : "压制引擎就绪"}
             </span>
           )}
-          <span className="version">v0.2.1</span>
+          <span className="version">v0.2.2</span>
         </div>
       </header>
 
@@ -645,46 +650,40 @@ export default function App() {
               </div>
             )}
             {src && (
-              <div className="pane main" data-slot="main">
-              <video
-                ref={video}
-                muted={audioAux}
-                src={src}
-                onPlay={() => setPlaying(true)}
-                onPause={(e) => { setPlaying(false); followAux(e.currentTarget.currentTime, false); }}
-                onTimeUpdate={(e) => !playing && setCurrent(e.currentTarget.currentTime)}
-                onSeeked={(e) => setCurrent(e.currentTarget.currentTime)}
-                onLoadedData={(e) => e.currentTarget.videoWidth === 0 && setNoPlay(true)}
-                onError={() => setNoPlay(true)}
-                onClick={togglePlay}
-                preload="auto"
-                style={noPlay ? { visibility: "hidden" } : undefined}
-              />
-              {noPlay && <Still img={mainStill} />}
-              {dual && <span className="pane-tag main">{MAIN}{!audioAux && " · 声音"}</span>}
+              <div className="pane main" data-slot="main" onClick={togglePlay}>
+                <Still img={mainStill} />
+                {live && (
+                  <video
+                    ref={liveMain}
+                    className={`live ${playing ? "on" : ""}`}
+                    src={live.main}
+                    autoPlay
+                    playsInline
+                    onPlaying={() => { setPlaying(true); setStarting(false); liveAux.current?.play().catch(() => {}); }}
+                    onEnded={() => stopLive()}
+                    onError={() => { setLiveError("播放失败，请重试"); stopLive(); }}
+                  />
+                )}
+                {dual && <span className="pane-tag main">{MAIN}{!audioAux && " · 声音"}</span>}
               </div>
             )}
             {info && (aux || auxLoading || auxError) && (
-              <div className="pane aux" data-slot="aux">
-                {aux && !aux.noPlay ? (
-                  <video ref={auxVideo} src={aux.src} muted={!audioAux} preload="auto" onClick={togglePlay}
-                    onLoadedData={(e) => e.currentTarget.videoWidth === 0 && setAux((c) => (c ? { ...c, noPlay: true } : c))}
-                    onError={() => setAux((c) => (c ? { ...c, noPlay: true } : c))} />
-                ) : aux ? (
-                  <Still img={auxStill} />
-                ) : (
+              <div className="pane aux" data-slot="aux" onClick={togglePlay}>
+                {aux ? <Still img={auxStill} /> : (
                   <div className="pane-wait">
                     {auxError ? <span className="bad">{auxError}</span> : <><span className="spinner" /><span>正在读取{AUX}…</span></>}
                   </div>
                 )}
-                {auxOut && aux && <div className="pane-off">此时间点{AUX}还没开机或已关机</div>}
+                {live?.aux && <video ref={liveAux} className={`live ${playing ? "on" : ""}`} src={live.aux} muted autoPlay playsInline />}
+                {auxOut && aux && !playing && <div className="pane-off">此时间点{AUX}还没开机或已关机</div>}
                 <span className="pane-tag aux">{AUX}{audioAux && " · 声音"}{!sync && aux && " · 未同步"}</span>
               </div>
             )}
             {src && (
               <div className="tc-overlay">
                 <span className="mono big">{timecode(current, fps)}</span>
-                {noPlay && <span className="badge">定格预览</span>}
+                {starting && <span className="badge">正在启动播放…</span>}
+                {liveError && <span className="badge warn">{liveError}</span>}
                 {(current < inPoint || current > outPoint) && <span className="badge warn">裁切区域外</span>}
               </div>
             )}
@@ -699,7 +698,7 @@ export default function App() {
             <div className="controls">
               <button className="icon-btn" title="跳到入点 (Home)" onClick={() => seek(inPoint)} disabled={!info}>{Icon.toIn}</button>
               <button className="icon-btn" title="上一帧 (←)" onClick={() => step(-1)} disabled={!src}>{Icon.prev}</button>
-              <button className="icon-btn play" title="播放/暂停 (空格)" onClick={togglePlay} disabled={!src}>{playing ? Icon.pause : Icon.play}</button>
+              <button className="icon-btn play" title="播放/暂停 (空格)" onClick={togglePlay} disabled={!src}>{playing || starting ? Icon.pause : Icon.play}</button>
               <button className="icon-btn" title="下一帧 (→)" onClick={() => step(1)} disabled={!src}>{Icon.next}</button>
               <button className="icon-btn" title="跳到出点 (End)" onClick={() => seek(outPoint)} disabled={!info}>{Icon.toOut}</button>
             </div>
@@ -776,12 +775,13 @@ export default function App() {
               <button className="btn ghost small" onClick={runAutoTrim} disabled={trimBusy || syncBusy || (dual && !sync)}>
                 {trimBusy ? <><span className="spinner tiny" />正在识别语音… {Math.round(analyzePct * 100)}%</> : dual && !sync ? "请先自动同步" : "自动识别开头和结尾"}
               </button>
+              <div className="note warn small">自动识别结果仅供参考，请务必播放复核，再人工微调入点和出点。</div>
               {trimError && <div className="note bad mono">{trimError}</div>}
               {trimInfo && (
                 <div className="trim-result">
                   <div><label>开始</label>{trimInfo.start ? <span><b className="mono">{timecode(trimInfo.start.time, fps)}</b> {trimInfo.start.reason}</span> : <span className="bad">没识别到开场，请人工设置入点</span>}</div>
                   <div><label>结束</label>{trimInfo.end ? <span><b className="mono">{timecode(trimInfo.end.time, fps)}</b> {trimInfo.end.reason}</span> : <span className="bad">没识别到结束语，请人工设置出点</span>}</div>
-                  <div className="muted small">已自动设好入/出点，可以在时间线上继续微调。</div>
+                  <div className="muted small">已自动设好入/出点，请务必播放复核并人工微调后再导出。</div>
                 </div>
               )}
             </div>
@@ -1000,8 +1000,7 @@ export default function App() {
 function Still({ img }: { img: string | null }) {
   return (
     <div className="still">
-      {img ? <img src={img} alt="" /> : <span className="spinner" />}
-      <div className="still-note">本机无法直接播放这个格式，拖动时间线显示对应画面，可照常同步和裁切 · 安装解码器后可直接播放</div>
+      {img ? <img src={img} alt="" draggable={false} /> : <span className="spinner" />}
     </div>
   );
 }
