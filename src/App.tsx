@@ -18,7 +18,36 @@ const MAIN = "1-主机位";
 const AUX = "2-辅机位";
 const isVideo = (p: string) => VIDEO_EXT.includes(p.split(".").pop()?.toLowerCase() || "");
 
-interface Cam { info: MediaInfo; src: string | null; streams: number[]; peaks: number[]; proxyPct: number | null }
+interface Cam { info: MediaInfo; src: string; streams: number[]; peaks: number[]; noPlay: boolean }
+
+/** Still frames from the original file, for formats the system player can't decode. */
+function useStill(path: string | undefined, t: number, enabled: boolean) {
+  const [img, setImg] = useState<string | null>(null);
+  const busy = useRef(false);
+  const want = useRef<{ p: string; t: number } | null>(null);
+  const run = useCallback(async () => {
+    if (busy.current || !want.current) return;
+    const job = want.current;
+    want.current = null;
+    busy.current = true;
+    try {
+      setImg(convertFileSrc(await api.frame(job.p, job.t)));
+    } catch {
+      /* keep last frame */
+    }
+    busy.current = false;
+    if (want.current) run();
+  }, []);
+  const frame = Math.round(t * 25);
+  useEffect(() => {
+    if (!enabled || !path) return;
+    want.current = { p: path, t: frame / 25 };
+    const h = setTimeout(run, 30);
+    return () => clearTimeout(h);
+  }, [path, frame, enabled, run]);
+  useEffect(() => setImg(null), [path]);
+  return enabled ? img : null;
+}
 
 function defaultStreams(mi: MediaInfo): number[] {
   const monos = mi.audio.filter((a) => a.channels === 1);
@@ -81,7 +110,7 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [src, setSrc] = useState<string | null>(null);
-  const [proxyPct, setProxyPct] = useState<number | null>(null);
+  const [noPlay, setNoPlay] = useState(false);
   const [streams, setStreams] = useState<number[]>([]);
   const [peaks, setPeaks] = useState<number[]>([]);
   const [inPoint, setIn] = useState(0);
@@ -156,6 +185,27 @@ export default function App() {
   const audioAux = dual && audioFrom === "aux";
   const auxOut = dual && (toAux(current) < 0 || toAux(current) > (aux?.info.duration ?? 0));
 
+  const auxT = aux ? Math.min(Math.max(toAux(current), 0), aux.info.duration - 0.04) : 0;
+  const mainStill = useStill(info?.path, current, !!src && noPlay);
+  const auxStill = useStill(aux?.info.path, auxT, !!aux?.noPlay && !auxOut);
+
+  useEffect(() => {
+    if (!src) return;
+    const h = setTimeout(() => {
+      const v = video.current;
+      if (v && (v.readyState < 2 || v.videoWidth === 0)) setNoPlay(true);
+    }, 5000);
+    return () => clearTimeout(h);
+  }, [src]);
+  useEffect(() => {
+    if (!aux) return;
+    const h = setTimeout(() => {
+      const v = auxVideo.current;
+      if (v && (v.readyState < 2 || v.videoWidth === 0)) setAux((c) => (c ? { ...c, noPlay: true } : c));
+    }, 5000);
+    return () => clearTimeout(h);
+  }, [aux?.src]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const followAux = useCallback((t: number, play: boolean) => {
     const av = auxVideo.current;
     const a = alignRef.current;
@@ -176,18 +226,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const un = listen<{ path: string; fraction: number }>("proxy-progress", (e) => {
-      const a = auxRef.current;
-      if (a && e.payload.path === a.info.path && a.src === null) setAux({ ...a, proxyPct: e.payload.fraction });
-      else setProxyPct(e.payload.fraction);
-    });
     const un3 = listen<number>("analyze-progress", (e) => setAnalyzePct(e.payload));
     const un2 = listen<Progress>("export-progress", (e) => {
       setProgress(e.payload);
       setStageLog((log) => (log[log.length - 1] === e.payload.label ? log : [...log, e.payload.label]));
     });
     return () => {
-      un.then((f) => f());
       un2.then((f) => f());
       un3.then((f) => f());
     };
@@ -201,7 +245,7 @@ export default function App() {
     setAb(null);
     setSrc(null);
     setPeaks([]);
-    setProxyPct(null);
+    setNoPlay(false);
     try {
       const mi = await api.probe(path);
       if (seq !== loadSeq.current) return;
@@ -217,15 +261,7 @@ export default function App() {
       setOutDir(dirname(path));
       setBaseName(stem(path));
       api.waveform(path, def).then((p) => seq === loadSeq.current && setPeaks(p)).catch(() => {});
-      if (mi.needsProxy) {
-        setProxyPct(0);
-        const proxy = await api.proxy(path, def);
-        if (seq !== loadSeq.current) return;
-        setSrc(convertFileSrc(proxy));
-        setProxyPct(null);
-      } else {
-        setSrc(convertFileSrc(path));
-      }
+      setSrc(convertFileSrc(path));
     } catch (e) {
       if (seq === loadSeq.current) setLoadError(String(e));
     } finally {
@@ -246,12 +282,8 @@ export default function App() {
       if (seq !== auxSeq.current) return;
       if (!mi.video) throw new Error("这个文件里没有视频画面");
       const def = defaultStreams(mi);
-      const cam: Cam = { info: mi, src: null, streams: def, peaks: [], proxyPct: mi.needsProxy ? 0 : null };
-      setAux(cam);
+      setAux({ info: mi, src: convertFileSrc(path), streams: def, peaks: [], noPlay: false });
       api.waveform(path, def).then((p) => seq === auxSeq.current && setAux((c) => (c ? { ...c, peaks: p } : c))).catch(() => {});
-      const srcPath = mi.needsProxy ? await api.proxy(path, def, true) : path;
-      if (seq !== auxSeq.current) return;
-      setAux((c) => (c ? { ...c, src: convertFileSrc(srcPath), proxyPct: null } : c));
     } catch (e) {
       if (seq === auxSeq.current) setAuxError(String(e));
     } finally {
@@ -574,7 +606,7 @@ export default function App() {
               <i />{toolsMissing ? "压制引擎缺失" : "压制引擎就绪"}
             </span>
           )}
-          <span className="version">v0.2.0</span>
+          <span className="version">v0.2.1</span>
         </div>
       </header>
 
@@ -595,20 +627,14 @@ export default function App() {
                     <div className="drop-sub">{aux ? aux.info.fileName : "双机位时拖入辅机位文件（可选）"}</div>
                   </button>
                 </div>
-                <div className="drop-sub">支持索尼 FX3 / FX6 拍摄的 MP4、MXF，4K 10bit 素材会自动生成预览 · 同时拖入两个文件会自动分配，可再互换</div>
+                <div className="drop-sub">支持索尼 FX3 / FX6 拍摄的 MP4、MXF，导入即可预览，不生成代理 · 同时拖入两个文件会自动分配，可再互换</div>
                 <div className="drop-tags"><span>MP4</span><span>MOV</span><span>MXF</span><span>4K</span><span>10bit 4:2:2</span><span>双机位音频同步</span></div>
               </div>
             )}
             {loading && !src && (
               <div className="player-overlay">
                 <div className="spinner" />
-                <div className="overlay-title">{proxyPct === null ? "正在读取素材…" : "正在生成预览代理"}</div>
-                {proxyPct !== null && (
-                  <>
-                    <div className="mini-bar"><span style={{ width: `${proxyPct * 100}%` }} /></div>
-                    <div className="overlay-sub">{Math.round(proxyPct * 100)}% · 预览代理只用于浏览打点，最终压制使用原始素材 · 可以先在下方波形上设置入/出点</div>
-                  </>
-                )}
+                <div className="overlay-title">正在读取素材…</div>
               </div>
             )}
             {loadError && (
@@ -628,29 +654,37 @@ export default function App() {
                 onPause={(e) => { setPlaying(false); followAux(e.currentTarget.currentTime, false); }}
                 onTimeUpdate={(e) => !playing && setCurrent(e.currentTarget.currentTime)}
                 onSeeked={(e) => setCurrent(e.currentTarget.currentTime)}
+                onLoadedData={(e) => e.currentTarget.videoWidth === 0 && setNoPlay(true)}
+                onError={() => setNoPlay(true)}
                 onClick={togglePlay}
                 preload="auto"
+                style={noPlay ? { visibility: "hidden" } : undefined}
               />
+              {noPlay && <Still img={mainStill} />}
               {dual && <span className="pane-tag main">{MAIN}{!audioAux && " · 声音"}</span>}
               </div>
             )}
             {info && (aux || auxLoading || auxError) && (
               <div className="pane aux" data-slot="aux">
-                {aux?.src ? (
-                  <video ref={auxVideo} src={aux.src} muted={!audioAux} preload="auto" onClick={togglePlay} />
+                {aux && !aux.noPlay ? (
+                  <video ref={auxVideo} src={aux.src} muted={!audioAux} preload="auto" onClick={togglePlay}
+                    onLoadedData={(e) => e.currentTarget.videoWidth === 0 && setAux((c) => (c ? { ...c, noPlay: true } : c))}
+                    onError={() => setAux((c) => (c ? { ...c, noPlay: true } : c))} />
+                ) : aux ? (
+                  <Still img={auxStill} />
                 ) : (
                   <div className="pane-wait">
-                    {auxError ? <span className="bad">{auxError}</span> : <><span className="spinner" /><span>{aux?.proxyPct != null ? `正在生成${AUX}预览 ${Math.round(aux.proxyPct * 100)}%` : `正在读取${AUX}…`}</span></>}
+                    {auxError ? <span className="bad">{auxError}</span> : <><span className="spinner" /><span>正在读取{AUX}…</span></>}
                   </div>
                 )}
-                {auxOut && aux?.src && <div className="pane-off">此时间点{AUX}还没开机或已关机</div>}
+                {auxOut && aux && <div className="pane-off">此时间点{AUX}还没开机或已关机</div>}
                 <span className="pane-tag aux">{AUX}{audioAux && " · 声音"}{!sync && aux && " · 未同步"}</span>
               </div>
             )}
             {src && (
               <div className="tc-overlay">
                 <span className="mono big">{timecode(current, fps)}</span>
-                {info?.needsProxy && <span className="badge">预览代理</span>}
+                {noPlay && <span className="badge">定格预览</span>}
                 {(current < inPoint || current > outPoint) && <span className="badge warn">裁切区域外</span>}
               </div>
             )}
@@ -959,6 +993,15 @@ export default function App() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function Still({ img }: { img: string | null }) {
+  return (
+    <div className="still">
+      {img ? <img src={img} alt="" /> : <span className="spinner" />}
+      <div className="still-note">本机无法直接播放这个格式，拖动时间线显示对应画面，可照常同步和裁切 · 安装解码器后可直接播放</div>
     </div>
   );
 }

@@ -61,6 +61,7 @@ export const api = {
     invoke<SyncResult>("sync_cameras", { mainPath, mainStreams, auxPath, auxStreams }),
   autoTrim: (path: string, audioStreams: number[], start: number, end: number) =>
     invoke<AutoTrim>("auto_trim", { path, audioStreams, start, end }),
+  frame: (path: string, t: number) => invoke<string>("get_frame", { path, t }),
   cancelAnalyze: () => invoke<void>("cancel_analyze"),
 };
 

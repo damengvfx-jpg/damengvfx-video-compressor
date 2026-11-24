@@ -59,6 +59,15 @@ async fn make_proxy(app: tauri::AppHandle, state: State<'_, AppState>, path: Str
 }
 
 #[tauri::command]
+async fn get_frame(path: String, t: f64) -> CmdResult<String> {
+    blocking(move || {
+        let info = probe::probe(&PathBuf::from(&path))?;
+        Ok(preview::frame(&info, t)?.to_string_lossy().to_string())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn get_waveform(path: String, audio_streams: Vec<usize>) -> CmdResult<Vec<u8>> {
     blocking(move || {
         let info = probe::probe(&PathBuf::from(&path))?;
@@ -164,7 +173,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
-        .invoke_handler(tauri::generate_handler![probe_media, make_proxy, get_waveform, plan_export, denoise_preview, start_export, cancel_export, tool_status, sync_cameras, auto_trim, cancel_analyze])
+        .invoke_handler(tauri::generate_handler![probe_media, make_proxy, get_waveform, plan_export, denoise_preview, start_export, cancel_export, tool_status, sync_cameras, auto_trim, cancel_analyze, get_frame])
         .run(tauri::generate_context!())
         .expect("failed to start application");
 }

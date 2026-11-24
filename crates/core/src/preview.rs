@@ -29,6 +29,28 @@ fn cache_key(info: &MediaInfo, extra: &str) -> String {
     format!("{:016x}", h.finish())
 }
 
+/// Single still frame (JPEG, 540p) at `t`, for sources the system player can't decode.
+pub fn frame(info: &MediaInfo, t: f64) -> Result<PathBuf> {
+    let ms = (t.max(0.0) * 1000.0).round() as u64;
+    let dir = cache_dir().join("frames");
+    std::fs::create_dir_all(&dir)?;
+    let out = dir.join(format!("{}_{}.jpg", cache_key(info, "frame"), ms));
+    if out.exists() {
+        return Ok(out);
+    }
+    let tmp = out.with_extension("part.jpg");
+    let st = tools::command(tools::FFMPEG)
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-ss", &format!("{:.3}", ms as f64 / 1000.0), "-i"])
+        .arg(&info.path)
+        .args(["-map", "0:v:0", "-frames:v", "1", "-vf", "scale=-2:540:flags=fast_bilinear", "-pix_fmt", "yuvj420p", "-q:v", "5"])
+        .arg(&tmp)
+        .status()
+        .context("ffmpeg")?;
+    anyhow::ensure!(st.success() && tmp.exists(), "无法读取这一帧画面");
+    std::fs::rename(&tmp, &out)?;
+    Ok(out)
+}
+
 /// Low-resolution H.264/AAC copy for smooth preview of 4K/10-bit/MXF sources.
 pub fn proxy(info: &MediaInfo, audio_streams: &[usize], hwaccel: bool, cancel: &Cancel, on_progress: impl FnMut(f64)) -> Result<PathBuf> {
     let dir = cache_dir();
