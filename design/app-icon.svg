@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffb347"/>
+      <stop offset="0.5" stop-color="#ff3d81"/>
+      <stop offset="1" stop-color="#7b5cff"/>
+    </linearGradient>
+    <radialGradient id="bg" cx="0.3" cy="0.2" r="1">
+      <stop offset="0" stop-color="#1c1f33"/>
+      <stop offset="1" stop-color="#07080d"/>
+    </radialGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="28"/>
+    </filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="190" fill="url(#bg)"/>
+  <rect x="104" y="104" width="816" height="816" rx="186" fill="none" stroke="url(#g)" stroke-width="8" stroke-opacity="0.6"/>
+  <g filter="url(#glow)" opacity="0.7">
+    <circle cx="512" cy="480" r="230" fill="none" stroke="url(#g)" stroke-width="44"/>
+  </g>
+  <circle cx="512" cy="480" r="230" fill="none" stroke="url(#g)" stroke-width="44"/>
+  <path d="M440 352 L652 480 L440 608 Z" fill="url(#g)"/>
+  <text x="512" y="842" text-anchor="middle" font-family="Noto Sans SC" font-weight="800" font-size="96" letter-spacing="10" fill="url(#g)">大萌VFX</text>
+</svg>
