@@ -10,6 +10,19 @@ import {
 } from "./api";
 import { LogoMark } from "./components/Logo";
 import { Timeline, type Lane, type Marker } from "./components/Timeline";
+import wechatQr from "./assets/wechat.jpg";
+
+const APP_VERSION = "0.2.3";
+
+function camMeta(i: MediaInfo) {
+  const v = i.video;
+  const ext = i.fileName.split(".").pop()?.toUpperCase() ?? "";
+  const res = v ? (v.height >= 2000 ? "4K" : `${v.height}P`) : "";
+  const bits = v ? (v.pixFmt.includes("10") ? "10bit" : "8bit") : "";
+  const gb = i.size >= 1e9 ? `${(i.size / 1e9).toFixed(2)} GB` : `${(i.size / 1e6).toFixed(0)} MB`;
+  const fps = v && Math.abs(v.fps - 25) > 0.01 ? ` · ${v.fps.toFixed(v.fps % 1 ? 2 : 0)}fps（将转为 25fps）` : "";
+  return [ext, res, bits, gb].filter(Boolean).join(" · ") + fps;
+}
 
 const VIDEO_EXT = ["mp4", "mov", "mxf", "m4v", "mts", "m2ts", "avi", "mkv"];
 const PEAKS_PER_SEC = 50;
@@ -498,6 +511,7 @@ export default function App() {
     }
   };
 
+  const [about, setAbout] = useState(false);
   const toolsMissing = tools && tools.some((t) => !t.ok);
   const canExport = !!info && trimmed >= 1 && (want720 || want1080) && !!outDir && !running && (!dual || wantMain || wantAux);
 
@@ -579,13 +593,7 @@ export default function App() {
   if (trimInfo?.end) markers.push({ t: trimInfo.end.time, label: "结束" });
   const offsetText = (o: number) => `${AUX}比${MAIN}${o >= 0 ? "早" : "晚"}开机 ${Math.abs(o).toFixed(3)} 秒`;
   const sizePct = plan ? Math.min(100, (plan.estBytes720 / plan.limitBytes720) * 100) : 0;
-  const v = info?.video;
 
-  const quickTrim = (head: number | null, tail: number | null) => {
-    const [a, b] = valid ?? [0, duration];
-    if (head !== null) setIn(Math.min(snap(a + head), outPoint - 1));
-    if (tail !== null) setOut(Math.max(snap(b - tail), inPoint + 1));
-  };
 
   const eta = useMemo(() => {
     if (!progress || progress.overall < 0.03) return null;
@@ -600,18 +608,12 @@ export default function App() {
         <div className="brand" data-tauri-drag-region style={{ paddingLeft: isMac ? 78 : 18 }}>
           <LogoMark size={30} />
           <div className="brand-text" data-tauri-drag-region>
-            <span className="studio">大萌VFX</span>
-            <span className="sep" />
-            <span className="product">视频处理压缩</span>
+            <span className="studio">Dameng VFX</span>
           </div>
         </div>
         <div className="title-right" data-tauri-drag-region>
-          {tools && (
-            <span className={`pill ${toolsMissing ? "bad" : "good"}`}>
-              <i />{toolsMissing ? "压制引擎缺失" : "压制引擎就绪"}
-            </span>
-          )}
-          <span className="version">v0.2.2</span>
+          {toolsMissing && <span className="pill bad"><i />压制引擎缺失</span>}
+          <button className="pill about-btn" onClick={() => setAbout(true)}>软件说明</button>
         </div>
       </header>
 
@@ -632,8 +634,7 @@ export default function App() {
                     <div className="drop-sub">{aux ? aux.info.fileName : "双机位时拖入辅机位文件（可选）"}</div>
                   </button>
                 </div>
-                <div className="drop-sub">支持索尼 FX3 / FX6 拍摄的 MP4、MXF，导入即可预览，不生成代理 · 同时拖入两个文件会自动分配，可再互换</div>
-                <div className="drop-tags"><span>MP4</span><span>MOV</span><span>MXF</span><span>4K</span><span>10bit 4:2:2</span><span>双机位音频同步</span></div>
+                <div className="drop-sub">支持 FX3 / FX6 的 MP4、MXF</div>
               </div>
             )}
             {loading && !src && (
@@ -712,17 +713,7 @@ export default function App() {
             {info ? (
               <Timeline duration={duration} lanes={lanes} range={tlRange} valid={valid} markers={markers} fps={fps} peaks={peaks} peaksPerSec={PEAKS_PER_SEC} current={current} inPoint={inPoint} outPoint={outPoint} onSeek={seek} onIn={setIn} onOut={setOut} />
             ) : (
-              <div className="timeline-empty">{Icon.wave}<span>导入视频后，这里显示音频波形，用于精确掐头去尾</span></div>
-            )}
-            {info && (
-              <div className="quick-trim">
-                <span>快速掐头</span>
-                {[5, 10, 15].map((s) => <button key={s} className="chip" onClick={() => quickTrim(s, null)}>开头 {s} 秒</button>)}
-                <span className="gap">去尾</span>
-                {[5, 10, 15].map((s) => <button key={s} className="chip" onClick={() => quickTrim(null, s)}>结尾 {s} 秒</button>)}
-                <button className="chip subtle" onClick={() => { setIn(valid ? valid[0] : 0); setOut(valid ? valid[1] : duration); }}>还原</button>
-                <span className="keys">空格 播放 · ←/→ 逐帧 · Shift+←/→ 1秒 · J/L 后退/前进5秒</span>
-              </div>
+              <div className="timeline-empty">{Icon.wave}<span>导入视频后显示音频波形</span></div>
             )}
           </div>
         </section>
@@ -732,11 +723,11 @@ export default function App() {
             <div className="panel-head"><h3>双机位</h3>{dual && <button className="link" onClick={swapCams}>互换机位</button>}</div>
             <button className={`cam-slot main ${info ? "filled" : ""}`} data-slot="main" onClick={pickFile}>
               <span className="cam-tag main">{MAIN}</span>
-              <span className="cam-file">{info ? info.fileName : "拖入或点击导入"}</span>
+              <span className="cam-file">{info ? info.fileName : "拖入或点击导入"}{info && <small>{camMeta(info)}</small>}</span>
             </button>
             <div className={`cam-slot aux ${aux ? "filled" : ""}`} data-slot="aux" onClick={pickAux} role="button">
               <span className="cam-tag aux">{AUX}</span>
-              <span className="cam-file">{aux ? aux.info.fileName : auxLoading ? "读取中…" : "拖入辅机位文件（可选）"}</span>
+              <span className="cam-file">{aux ? aux.info.fileName : auxLoading ? "读取中…" : "拖入辅机位文件（可选）"}{aux && <small>{camMeta(aux.info)}</small>}</span>
               {aux && <button className="link" onClick={(e) => { e.stopPropagation(); removeAux(); }}>移除</button>}
             </div>
             {dual && (
@@ -761,7 +752,7 @@ export default function App() {
                   <span className="mono small">{(alignment.offset >= 0 ? "+" : "") + alignment.offset.toFixed(3)}s</span>
                 </div>
                 <div className="row-line">
-                  <div><div className="row-title">输出用的声音</div><div className="muted small">两个机位共用这一份音频</div></div>
+                  <div className="row-title">输出用的声音</div>
                   <Segmented value={audioFrom} onChange={(v) => { setAudioFrom(v); setAb(null); setTrimInfo(null); }} options={[["main", MAIN], ["aux", AUX]]} />
                 </div>
               </>
@@ -771,44 +762,22 @@ export default function App() {
           {info && (
             <div className="card panel">
               <div className="panel-head"><h3>智能掐头去尾</h3></div>
-              <p className="muted small">离线语音识别：开头找“同学们好”“上课”或拍手、打板声；结尾切在“下课”“老师再见”等结束语之后、嘈杂声之前。</p>
               <button className="btn ghost small" onClick={runAutoTrim} disabled={trimBusy || syncBusy || (dual && !sync)}>
                 {trimBusy ? <><span className="spinner tiny" />正在识别语音… {Math.round(analyzePct * 100)}%</> : dual && !sync ? "请先自动同步" : "自动识别开头和结尾"}
               </button>
-              <div className="note warn small">自动识别结果仅供参考，请务必播放复核，再人工微调入点和出点。</div>
+              <div className="note warn small">结果仅供参考，请播放复核并人工微调</div>
               {trimError && <div className="note bad mono">{trimError}</div>}
               {trimInfo && (
                 <div className="trim-result">
                   <div><label>开始</label>{trimInfo.start ? <span><b className="mono">{timecode(trimInfo.start.time, fps)}</b> {trimInfo.start.reason}</span> : <span className="bad">没识别到开场，请人工设置入点</span>}</div>
                   <div><label>结束</label>{trimInfo.end ? <span><b className="mono">{timecode(trimInfo.end.time, fps)}</b> {trimInfo.end.reason}</span> : <span className="bad">没识别到结束语，请人工设置出点</span>}</div>
-                  <div className="muted small">已自动设好入/出点，请务必播放复核并人工微调后再导出。</div>
                 </div>
               )}
             </div>
           )}
-          <div className="card panel">
-            <div className="panel-head"><h3>素材信息</h3>{info && <button className="link" onClick={pickFile}>更换</button>}</div>
-            {info && v ? (
-              <>
-                <div className="file-name" title={info.path}>{info.fileName}</div>
-                <div className="specs">
-                  <div><label>分辨率</label><span>{v.width}×{v.height}</span></div>
-                  <div><label>帧率</label><span>{v.fps.toFixed(v.fps % 1 ? 2 : 0)} fps</span></div>
-                  <div><label>编码</label><span>{v.codec.toUpperCase()} {v.pixFmt.includes("10") ? "10bit" : "8bit"} {v.pixFmt.includes("422") ? "4:2:2" : v.pixFmt.includes("444") ? "4:4:4" : "4:2:0"}</span></div>
-                  <div><label>时长</label><span>{clock(info.duration)}</span></div>
-                  <div><label>大小</label><span>{(info.size / 1e9).toFixed(2)} GB</span></div>
-                  <div><label>时间码</label><span className="mono">{info.timecode || "—"}</span></div>
-                </div>
-                {Math.abs(v.fps - 25) > 0.01 && <div className="note warn">素材帧率不是 25fps，输出时会转换为 25fps，运动画面可能有轻微卡顿。建议拍摄时设为 25p 或 50p。</div>}
-              </>
-            ) : (
-              <div className="muted">尚未导入素材</div>
-            )}
-          </div>
-
           {audCam.info && audCam.info.audio.length > 0 && (
             <div className="card panel">
-              <div className="panel-head"><h3>音轨{dual ? ` · ${audioAux ? AUX : MAIN}` : ""}</h3><span className="muted small">选中的音轨会混合成一路立体声</span></div>
+              <div className="panel-head"><h3>音轨{dual ? ` · ${audioAux ? AUX : MAIN}` : ""}</h3></div>
               <div className="tracks">
                 {audCam.info.audio.map((a, i) => {
                   const on = audCam.streams.includes(a.index);
@@ -829,7 +798,6 @@ export default function App() {
               <h3>AI 人声降噪</h3>
               <Toggle on={denoiseOn} onChange={setDenoiseOn} />
             </div>
-            <p className="muted small">DeepFilterNet 深度学习降噪，去除空调、风扇、电流声等环境噪音，保留讲课人声。</p>
             <Segmented value={level} onChange={setLevel} disabled={!denoiseOn} options={[["light", "轻柔"], ["standard", "标准"], ["strong", "强力"]]} />
             <div className="ab-row">
               <button className="btn ghost small" disabled={!info || !denoiseOn || abBusy || audCam.streams.length === 0} onClick={runAb}>
@@ -850,7 +818,7 @@ export default function App() {
               </>
             )}
             <div className="row-line">
-              <div><div className="row-title">响度标准化</div><div className="muted small">统一到 -16 LUFS，声音不忽大忽小</div></div>
+              <div className="row-title">响度标准化</div>
               <Toggle on={loudnorm} onChange={setLoudnorm} />
             </div>
           </div>
@@ -861,7 +829,6 @@ export default function App() {
               <div className="cam-outs">
                 <button className={`cam-out main ${wantMain ? "on" : ""}`} onClick={() => setWantMain(!wantMain)}><span className="box">{wantMain && Icon.check}</span>{MAIN}</button>
                 <button className={`cam-out aux ${wantAux ? "on" : ""}`} onClick={() => setWantAux(!wantAux)}><span className="box">{wantAux && Icon.check}</span>{AUX}</button>
-                <span className="muted small">同样时长、同一份音频</span>
               </div>
             )}
             <div className={`out-option ${want720 ? "on" : ""}`}>
@@ -884,7 +851,6 @@ export default function App() {
               <div className="out-top">
                 <div>
                   <div className="row-title">1080P 清晰版</div>
-                  <div className="spec-chips"><span>1920×1080</span><span>25fps</span><span>音频与 720P 完全一致</span></div>
                 </div>
                 <Toggle on={want1080} onChange={setWant1080} />
               </div>
@@ -913,10 +879,32 @@ export default function App() {
 
           <button className="btn primary big" disabled={!canExport || (plan !== null && !plan.fits && want720)} onClick={startExport}>
             开始压制
-            <span>{dual ? `${[wantMain && "主机位", wantAux && "辅机位"].filter(Boolean).join(" + ")} · ` : ""}{want720 && want1080 ? "720P + 1080P" : want1080 ? "1080P" : "720P 比赛版"}{trimmed > 0 ? ` · ${clock(trimmed)}` : ""}</span>
           </button>
         </aside>
       </main>
+
+      {about && (
+        <div className="modal-back" onClick={() => setAbout(false)}>
+          <div className="modal card about" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head"><LogoMark size={30} /><h2>Dameng VFX</h2><span className="version">v{APP_VERSION}</span></div>
+            <div className="about-body">
+              <div className="about-text">
+                <p>专为教学能力比赛现场视频的同步压制而设计，是一键同步、压制、转码输出的快捷工具：导入主、辅机位后一键音画同步，人工掐头去尾，直接输出符合比赛要求的 720P 文件（可选 1080P 清晰版）。</p>
+                <ul>
+                  <li>两个机位输出时长逐帧一致、音频完全相同</li>
+                  <li>每次压制自动自检，720P 不超过 300MB</li>
+                  <li>自动识别开头结尾仅供参考，请人工复核</li>
+                  <li>快捷键：空格 播放 · ←/→ 逐帧 · Shift+←/→ 1 秒 · J/L 5 秒 · I/O 入点/出点</li>
+                </ul>
+                <div className="about-meta"><span>版本 v{APP_VERSION}</span><span>出品方：大萌工作室</span></div>
+                <div className="about-ad">有视频压制、AI 软件开发或教育资源制作需求，都可以找大萌工作室。</div>
+              </div>
+              <div className="about-qr"><img src={wechatQr} alt="微信二维码" /><span>微信扫码联系</span></div>
+            </div>
+            <div className="modal-actions"><button className="btn primary" onClick={() => setAbout(false)}>好的</button></div>
+          </div>
+        </div>
+      )}
 
       {(running || result || exportError) && (
         <div className="modal-back">

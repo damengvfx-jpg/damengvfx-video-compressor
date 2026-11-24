@@ -33,5 +33,5 @@ jobs:
       - run: npx tauri build --target ${{ matrix.target }} --bundles dmg
       - uses: actions/upload-artifact@v5
         with:
-          name: 大萌VFX-视频处理压缩-${{ matrix.label }}
+          name: Dameng-VFX-${{ matrix.label }}
           path: target/${{ matrix.target }}/release/bundle/dmg/*.dmg

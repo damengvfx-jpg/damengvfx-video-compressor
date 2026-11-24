@@ -1,4 +1,4 @@
-# 大萌VFX-视频处理压缩
+# Dameng VFX（大萌工作室）
 
 双机位教学比赛视频的同步、裁切与压制工具（macOS Apple 芯片 / Intel）。
 
@@ -6,7 +6,7 @@
 
 1. 下载对应芯片的 dmg（M 系列选 Apple芯片，老款 Mac 选 Intel芯片），把软件拖进“应用程序”。
 2. 首次打开若提示“已损坏”或“无法验证开发者”，在“终端”执行：
-   `xattr -cr "/Applications/大萌VFX-视频处理压缩.app"`
+   `xattr -cr "/Applications/Dameng VFX.app"`
 3. 压制引擎、AI 降噪和离线语音识别模型都已内置，无需联网。
 
 ## 预览说明（不生成代理）

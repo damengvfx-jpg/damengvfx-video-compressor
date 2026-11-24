@@ -287,3 +287,16 @@ kbd { font-family: "SF Mono", Menlo, monospace; font-size: 10.5px; padding: 1px 
 .player .pane video.live { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; background: transparent; }
 .player .pane video.live.on { opacity: 1; background: #000; }
 .player .pane { cursor: pointer; }
+
+.about-btn { cursor: pointer; color: var(--text); }
+.about-btn:hover { border-color: var(--line-2); }
+.cam-file small { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; }
+.modal.about { width: min(640px, calc(100vw - 80px)); }
+.about-body { display: flex; gap: 22px; align-items: flex-start; }
+.about-text { flex: 1; font-size: 13px; line-height: 1.75; }
+.about-text p { margin: 0 0 10px; }
+.about-text ul { margin: 0 0 12px; padding-left: 18px; color: var(--muted); font-size: 12.5px; }
+.about-meta { display: flex; gap: 16px; color: var(--muted); font-size: 12px; margin-bottom: 12px; }
+.about-ad { padding: 10px 12px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--line); font-size: 12.5px; }
+.about-qr { display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+.about-qr img { width: 150px; height: 150px; border-radius: 10px; background: #fff; padding: 6px; }

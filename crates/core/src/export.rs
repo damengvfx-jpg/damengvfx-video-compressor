@@ -258,7 +258,7 @@ fn encode(job: &ExportJob, src: &Src, master: &Path, work: &Path, encs: &[Encode
                     s("-map"), s("1:a:0"), s("-c:a"), s("copy"),
                     s("-movflags"), s("+faststart"), s("-brand"), s("mp42"),
                     s("-metadata"), format!("title={}", job.base_name),
-                    s("-metadata"), s("comment=大萌VFX-视频处理压缩"),
+                    s("-metadata"), s("comment=Dameng VFX · 大萌工作室"),
                     s("-f"), s("mp4"), e.tmp.to_string_lossy().into(),
                 ]);
             }

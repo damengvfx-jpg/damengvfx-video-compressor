@@ -30,7 +30,7 @@ pub struct CheckReport {
 impl CheckReport {
     pub fn to_text(&self) -> String {
         let mut s = format!(
-            "大萌VFX-视频处理压缩 · 自检报告\n文件：{}\n版本：{}\n结论：{}\n\n",
+            "Dameng VFX · 自检报告\n文件：{}\n版本：{}\n结论：{}\n\n",
             self.path,
             self.profile.label(),
             if self.pass { "全部通过" } else { "未通过" }
