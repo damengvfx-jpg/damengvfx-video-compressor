@@ -12,7 +12,7 @@ import { LogoMark } from "./components/Logo";
 import { Timeline, type Lane, type Marker } from "./components/Timeline";
 import wechatQr from "./assets/wechat.jpg";
 
-const APP_VERSION = "0.2.3";
+const APP_VERSION = "0.2.4";
 
 function camMeta(i: MediaInfo) {
   const v = i.video;
@@ -897,7 +897,7 @@ export default function App() {
                   <li>快捷键：空格 播放 · ←/→ 逐帧 · Shift+←/→ 1 秒 · J/L 5 秒 · I/O 入点/出点</li>
                 </ul>
                 <div className="about-meta"><span>版本 v{APP_VERSION}</span><span>出品方：大萌工作室</span></div>
-                <div className="about-ad">有视频压制、AI 软件开发或教育资源制作需求，都可以找大萌工作室。</div>
+                <div className="about-ad">有视频制作、AI 软件开发或教育资源制作需求，都可以联系大萌工作室哦</div>
               </div>
               <div className="about-qr"><img src={wechatQr} alt="微信二维码" /><span>微信扫码联系</span></div>
             </div>
