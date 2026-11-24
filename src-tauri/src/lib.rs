@@ -1,5 +1,7 @@
 use dmvfx_core::{
     audio::DenoiseLevel,
+    autotrim::{self, AutoTrim},
+    sync::{self, SyncResult},
     export::{self, ExportJob, ExportResult, Plan},
     preview::{self, DenoisePreview},
     probe::{self, MediaInfo},
@@ -13,7 +15,9 @@ use tauri::{Emitter, State};
 struct AppState {
     export: Cancel,
     proxy: Cancel,
+    proxy_aux: Cancel,
     ab: Cancel,
+    analyze: Cancel,
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -39,8 +43,8 @@ struct ProxyProgress {
 }
 
 #[tauri::command]
-async fn make_proxy(app: tauri::AppHandle, state: State<'_, AppState>, path: String, audio_streams: Vec<usize>) -> CmdResult<String> {
-    let cancel = state.proxy.clone();
+async fn make_proxy(app: tauri::AppHandle, state: State<'_, AppState>, path: String, audio_streams: Vec<usize>, aux: Option<bool>) -> CmdResult<String> {
+    let cancel = if aux.unwrap_or(false) { state.proxy_aux.clone() } else { state.proxy.clone() };
     cancel.cancel();
     std::thread::sleep(std::time::Duration::from_millis(150));
     cancel.reset();
@@ -90,6 +94,39 @@ async fn start_export(app: tauri::AppHandle, state: State<'_, AppState>, job: Ex
 }
 
 #[tauri::command]
+async fn sync_cameras(app: tauri::AppHandle, state: State<'_, AppState>, main_path: String, main_streams: Vec<usize>, aux_path: String, aux_streams: Vec<usize>) -> CmdResult<SyncResult> {
+    let cancel = state.analyze.clone();
+    cancel.reset();
+    blocking(move || {
+        let main = probe::probe(&PathBuf::from(&main_path))?;
+        let aux = probe::probe(&PathBuf::from(&aux_path))?;
+        sync::analyze(&main, &main_streams, &aux, &aux_streams, &cancel, |f| {
+            let _ = app.emit("analyze-progress", f);
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn auto_trim(app: tauri::AppHandle, state: State<'_, AppState>, path: String, audio_streams: Vec<usize>, start: f64, end: f64) -> CmdResult<AutoTrim> {
+    let cancel = state.analyze.clone();
+    cancel.reset();
+    blocking(move || {
+        let info = probe::probe(&PathBuf::from(&path))?;
+        let model = tools::model().ok_or_else(|| anyhow::anyhow!("安装包里缺少语音识别模型"))?;
+        autotrim::detect(&info, &audio_streams, (start, end), &model, &cancel, |f| {
+            let _ = app.emit("analyze-progress", f);
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+fn cancel_analyze(state: State<'_, AppState>) {
+    state.analyze.cancel();
+}
+
+#[tauri::command]
 fn cancel_export(state: State<'_, AppState>) {
     state.export.cancel();
 }
@@ -104,13 +141,21 @@ struct ToolStatus {
 
 #[tauri::command]
 fn tool_status() -> Vec<ToolStatus> {
-    [tools::FFMPEG, tools::FFPROBE, tools::DEEP_FILTER]
+    let mut list: Vec<ToolStatus> = [tools::FFMPEG, tools::FFPROBE, tools::DEEP_FILTER, tools::WHISPER]
         .iter()
         .map(|n| {
-            let ok = tools::command(n).arg(if *n == tools::DEEP_FILTER { "--version" } else { "-version" }).output().map(|o| o.status.success()).unwrap_or(false);
+            let flag = match *n {
+                tools::DEEP_FILTER => "--version",
+                tools::WHISPER => "-h",
+                _ => "-version",
+            };
+            let ok = tools::command(n).arg(flag).output().map(|o| o.status.success()).unwrap_or(false);
             ToolStatus { name: n.to_string(), path: tools::bin(n).to_string_lossy().to_string(), ok }
         })
-        .collect()
+        .collect();
+    let model = tools::model();
+    list.push(ToolStatus { name: "speech-model".into(), path: model.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_default(), ok: model.is_some() });
+    list
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -119,7 +164,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
-        .invoke_handler(tauri::generate_handler![probe_media, make_proxy, get_waveform, plan_export, denoise_preview, start_export, cancel_export, tool_status])
+        .invoke_handler(tauri::generate_handler![probe_media, make_proxy, get_waveform, plan_export, denoise_preview, start_export, cancel_export, tool_status, sync_cameras, auto_trim, cancel_analyze])
         .run(tauri::generate_context!())
         .expect("failed to start application");
 }

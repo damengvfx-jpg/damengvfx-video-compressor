@@ -57,3 +57,21 @@ pub fn hwaccel_args(enabled: bool) -> Vec<String> {
         Vec::new()
     }
 }
+
+pub const WHISPER: &str = "whisper-cli";
+pub const MODEL_FILE: &str = "ggml-small-q5_1.bin";
+
+/// Locates the bundled speech-recognition model.
+pub fn model() -> Option<PathBuf> {
+    let mut cands: Vec<PathBuf> = Vec::new();
+    if let Ok(p) = std::env::var("DMVFX_MODEL") {
+        cands.push(PathBuf::from(p));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            cands.push(dir.join("../Resources/models").join(MODEL_FILE));
+            cands.push(dir.join("models").join(MODEL_FILE));
+        }
+    }
+    cands.into_iter().find(|p| p.is_file())
+}

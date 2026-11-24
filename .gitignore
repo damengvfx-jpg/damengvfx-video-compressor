@@ -6,3 +6,4 @@ src-tauri/binaries/*
 src-tauri/gen
 .DS_Store
 *.log
+src-tauri/resources/models/*.bin

@@ -42,6 +42,11 @@ impl CheckReport {
     }
 }
 
+pub fn push_item(r: &mut CheckReport, name: &str, expected: impl Into<String>, actual: impl Into<String>, pass: bool) {
+    item(&mut r.items, name, expected, actual, pass);
+    r.pass = r.pass && pass;
+}
+
 fn item(items: &mut Vec<CheckItem>, name: &str, expected: impl Into<String>, actual: impl Into<String>, pass: bool) {
     items.push(CheckItem { name: name.into(), expected: expected.into(), actual: actual.into(), pass });
 }

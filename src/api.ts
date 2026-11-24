@@ -25,12 +25,22 @@ export interface ExportJob {
   denoise: DenoiseLevel | null; loudnorm: boolean; outDir: string; baseName: string;
   want720: boolean; want1080: boolean; kbps1080: number; maxKbps720: number;
   quality: Quality; hwaccel: boolean; writeReport: boolean;
+  aux?: AuxCamera | null; audioFromAux?: boolean; wantMain?: boolean; wantAux?: boolean;
 }
+export interface Alignment { offset: number; speed: number }
+export interface AuxCamera { input: string; audioStreams: number[]; alignment: Alignment }
+export interface SyncResult {
+  alignment: Alignment; confidence: number; reliable: boolean; driftMs: number; driftCorrected: boolean;
+  overlapStart: number; overlapEnd: number;
+}
+export interface Phrase { text: string; start: number; end: number }
+export interface TrimMark { time: number; reason: string }
+export interface AutoTrim { start: TrimMark | null; end: TrimMark | null; phrases: Phrase[]; claps: number[] }
 export interface Progress { stage: string; label: string; stageFraction: number; overall: number; elapsedSecs: number }
 export interface CheckItem { name: string; expected: string; actual: string; pass: boolean }
 export interface CheckReport { path: string; profile: "p720" | "p1080"; pass: boolean; size: number; items: CheckItem[] }
 export interface OutputResult {
-  profile: "p720" | "p1080"; path: string; size: number; videoKbps: number;
+  camera: string; profile: "p720" | "p1080"; path: string; size: number; videoKbps: number;
   attempts: number; report: CheckReport; reportPath?: string;
 }
 export interface ExportResult { outputs: OutputResult[]; duration: number; elapsedSecs: number; pass: boolean }
@@ -39,7 +49,7 @@ export interface ToolStatus { name: string; path: string; ok: boolean }
 
 export const api = {
   probe: (path: string) => invoke<MediaInfo>("probe_media", { path }),
-  proxy: (path: string, audioStreams: number[]) => invoke<string>("make_proxy", { path, audioStreams }),
+  proxy: (path: string, audioStreams: number[], aux = false) => invoke<string>("make_proxy", { path, audioStreams, aux }),
   waveform: (path: string, audioStreams: number[]) => invoke<number[]>("get_waveform", { path, audioStreams }),
   plan: (duration: number, maxKbps720: number, kbps1080: number) => invoke<Plan>("plan_export", { duration, maxKbps720, kbps1080 }),
   denoisePreview: (path: string, audioStreams: number[], start: number, duration: number, level: DenoiseLevel, loudnorm: boolean) =>
@@ -47,6 +57,11 @@ export const api = {
   exportVideo: (job: ExportJob) => invoke<ExportResult>("start_export", { job }),
   cancelExport: () => invoke<void>("cancel_export"),
   toolStatus: () => invoke<ToolStatus[]>("tool_status"),
+  syncCameras: (mainPath: string, mainStreams: number[], auxPath: string, auxStreams: number[]) =>
+    invoke<SyncResult>("sync_cameras", { mainPath, mainStreams, auxPath, auxStreams }),
+  autoTrim: (path: string, audioStreams: number[], start: number, end: number) =>
+    invoke<AutoTrim>("auto_trim", { path, audioStreams, start, end }),
+  cancelAnalyze: () => invoke<void>("cancel_analyze"),
 };
 
 export function timecode(t: number, fps: number): string {

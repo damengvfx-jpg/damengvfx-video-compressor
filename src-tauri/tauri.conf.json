@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "大萌VFX-视频处理压缩",
   "mainBinaryName": "damengvfx-video-compressor",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "com.damengvfx.videocompressor",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -47,7 +47,8 @@
     "externalBin": [
       "binaries/ffmpeg",
       "binaries/ffprobe",
-      "binaries/deep-filter"
+      "binaries/deep-filter",
+      "binaries/whisper-cli"
     ],
     "icon": [
       "icons/32x32.png",
@@ -59,6 +60,9 @@
     "macOS": {
       "minimumSystemVersion": "11.0",
       "signingIdentity": "-"
+    },
+    "resources": {
+      "resources/models/ggml-small-q5_1.bin": "models/ggml-small-q5_1.bin"
     }
   }
 }

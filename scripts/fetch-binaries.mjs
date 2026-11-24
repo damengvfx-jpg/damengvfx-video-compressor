@@ -85,3 +85,27 @@ const df = join(tmp, `deep-filter${ext}`);
 await download(`https://github.com/Rikorose/DeepFilterNet/releases/download/v${DEEP_FILTER_VERSION}/deep-filter-${DEEP_FILTER_VERSION}-${dfTarget}${ext}`, df);
 install(df, "deep-filter");
 if (!existsSync(join(outDir, `ffmpeg-${target}${ext}`))) process.exit(1);
+
+// whisper.cpp speech recognition (built from source) and its model, bundled for offline use
+const WHISPER_VERSION = "v1.9.6";
+const MODEL = "ggml-small-q5_1.bin";
+const wsrc = join(tmp, "whisper.cpp");
+execSync(`git clone --depth 1 --branch ${WHISPER_VERSION} https://github.com/ggml-org/whisper.cpp "${wsrc}"`, { stdio: "inherit" });
+const flags = ["-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DGGML_NATIVE=OFF", "-DGGML_OPENMP=OFF"];
+if (target.endsWith("apple-darwin")) {
+  const arm = target.startsWith("aarch64");
+  flags.push(`-DCMAKE_OSX_ARCHITECTURES=${arm ? "arm64" : "x86_64"}`, "-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0");
+  flags.push(arm ? "-DGGML_METAL=ON" : "-DGGML_METAL=OFF", "-DGGML_METAL_EMBED_LIBRARY=ON");
+  if (!arm) flags.push("-DGGML_AVX=ON", "-DGGML_AVX2=ON", "-DGGML_FMA=ON", "-DGGML_F16C=ON");
+} else if (target.startsWith("x86_64")) {
+  flags.push("-DGGML_AVX=ON", "-DGGML_AVX2=ON", "-DGGML_FMA=ON", "-DGGML_F16C=ON");
+}
+execSync(`cmake -S "${wsrc}" -B "${wsrc}/build" ${flags.join(" ")}`, { stdio: "inherit" });
+execSync(`cmake --build "${wsrc}/build" --config Release -j 8 --target whisper-cli`, { stdio: "inherit" });
+install(findFile(join(wsrc, "build"), `whisper-cli${ext}`), "whisper-cli");
+
+const modelDir = join(import.meta.dirname, "..", "src-tauri", "resources", "models");
+mkdirSync(modelDir, { recursive: true });
+if (!existsSync(join(modelDir, MODEL))) {
+  await download(`https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${MODEL}`, join(modelDir, MODEL));
+}

@@ -236,3 +236,48 @@ kbd { font-family: "SF Mono", Menlo, monospace; font-size: 10.5px; padding: 1px 
 .check .cn { color: var(--muted); white-space: nowrap; }
 .check .ca { text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rc-actions { display: flex; justify-content: flex-end; }
+
+/* dual camera */
+.player .pane { position: absolute; inset: 0; display: grid; place-items: center; background: #000; }
+.player.dual { grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; }
+.player.dual .pane { position: relative; inset: auto; width: 100%; height: 100%; border-radius: 10px; overflow: hidden; }
+.pane-tag { position: absolute; right: 10px; bottom: 10px; padding: 4px 10px; border-radius: 7px; font-size: 12px; font-weight: 600; background: rgba(0,0,0,0.6); backdrop-filter: blur(8px); pointer-events: none; }
+.pane-tag.main { color: #ff7aa8; border: 1px solid rgba(255,61,129,0.5); }
+.pane-tag.aux { color: #7eeaff; border: 1px solid rgba(61,225,255,0.5); }
+.pane-wait, .pane-off { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 10px; align-items: center; justify-content: center; color: var(--muted); padding: 20px; text-align: center; }
+.pane-off { background: rgba(10,10,16,0.82); pointer-events: none; }
+.pane-wait .bad { color: var(--bad); }
+.dual-drop { gap: 16px; }
+.drop-slots { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; width: min(760px, 92%); }
+.drop-slot { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 26px 16px; border-radius: 16px; border: 1.5px dashed rgba(255,61,129,0.35); background: rgba(255,61,129,0.03); transition: all .2s; }
+.drop-slot.aux { border-color: rgba(61,225,255,0.35); background: rgba(61,225,255,0.03); }
+.drop-slot:hover { transform: translateY(-2px); background: rgba(255,255,255,0.05); }
+.drop-ring.aux { background: linear-gradient(120deg, #3de1ff, #7b5cff); box-shadow: 0 18px 50px -10px rgba(61,225,255,0.5); }
+.timeline-canvas.multi { height: 232px; }
+.cam-slot { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 11px; border-radius: 10px; border: 1px dashed var(--line); background: var(--panel-2); margin-bottom: 8px; cursor: pointer; text-align: left; transition: border-color .2s; }
+.cam-slot.filled { border-style: solid; }
+.cam-slot.main.filled { border-color: rgba(255,61,129,0.45); }
+.cam-slot.aux.filled { border-color: rgba(61,225,255,0.45); }
+.cam-slot:hover { border-color: rgba(255,255,255,0.3); }
+.cam-tag { flex: none; padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 700; }
+.cam-tag.main { background: rgba(255,61,129,0.16); color: #ff7aa8; }
+.cam-tag.aux { background: rgba(61,225,255,0.14); color: #7eeaff; }
+.cam-file { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+.sync-btn { width: 100%; margin: 4px 0 10px; }
+.sync-result { padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(61,225,160,0.35); background: rgba(61,225,160,0.06); display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.sync-result.warn { border-color: rgba(255,179,71,0.45); background: rgba(255,179,71,0.07); }
+.sr-main { display: flex; align-items: center; gap: 6px; }
+.sr-main svg { width: 16px; height: 16px; color: var(--good); }
+.sync-result.warn .sr-main svg { color: #ffb347; }
+.nudge-row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.nudge-row .mono { margin-left: auto; color: var(--muted); }
+.trim-result { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
+.trim-result label { display: inline-block; width: 34px; color: var(--muted); }
+.trim-result .bad { color: var(--bad); }
+.cam-outs { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+.cam-out { display: flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 9px; border: 1px solid var(--line); background: var(--panel-2); font-weight: 600; font-size: 12.5px; }
+.cam-out .box { width: 16px; height: 16px; border-radius: 5px; border: 1.5px solid var(--faint); display: grid; place-items: center; }
+.cam-out .box svg { width: 12px; height: 12px; }
+.cam-out.main.on { border-color: rgba(255,61,129,0.6); color: #ff7aa8; }
+.cam-out.aux.on { border-color: rgba(61,225,255,0.6); color: #7eeaff; }
+.cam-out.on .box { border-color: currentColor; background: currentColor; color: #05060a; }

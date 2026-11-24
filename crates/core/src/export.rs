@@ -8,6 +8,7 @@ use crate::check::{self, CheckReport};
 use crate::probe::{self, AudioInfo, MediaInfo};
 use crate::runner::{self, Cancel};
 use crate::spec::{self, Profile};
+use crate::sync::Alignment;
 use crate::tools;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -39,6 +40,41 @@ pub struct ExportJob {
     pub hwaccel: bool,
     #[serde(default = "yes")]
     pub write_report: bool,
+    /// Second camera (2-辅机位); `start`/`end` are on the main camera's timeline.
+    #[serde(default)]
+    pub aux: Option<AuxCamera>,
+    #[serde(default)]
+    pub audio_from_aux: bool,
+    #[serde(default = "yes")]
+    pub want_main: bool,
+    #[serde(default)]
+    pub want_aux: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuxCamera {
+    pub input: PathBuf,
+    pub audio_streams: Vec<usize>,
+    pub alignment: Alignment,
+}
+
+pub const MAIN_LABEL: &str = "1-主机位";
+pub const AUX_LABEL: &str = "2-辅机位";
+
+/// One camera's source range on the shared timeline.
+pub(crate) struct Src {
+    pub path: PathBuf,
+    pub info: MediaInfo,
+    pub streams: Vec<usize>,
+    pub start: f64,
+    pub speed: f64,
+}
+
+impl Src {
+    fn needs_speed(&self) -> bool {
+        (self.speed - 1.0).abs() > 1e-7
+    }
 }
 fn yes() -> bool {
     true
@@ -57,6 +93,7 @@ pub struct Progress {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OutputResult {
+    pub camera: String,
     pub profile: Profile,
     pub path: String,
     pub size: u64,
@@ -178,12 +215,17 @@ struct Encode {
 }
 
 /// Encodes one or more profiles from a single decode of the source.
-fn encode(job: &ExportJob, info: &MediaInfo, master: &Path, work: &Path, encs: &[Encode], dur: f64, tracker: &Tracker, keys: (&'static str, &'static str), cancel: &Cancel) -> Result<()> {
-    let v = info.video.as_ref().context("源文件没有视频轨")?;
+fn encode(job: &ExportJob, src: &Src, master: &Path, work: &Path, encs: &[Encode], dur: f64, tracker: &Tracker, keys: (&'static str, &'static str), cancel: &Cancel) -> Result<()> {
+    let v = src.info.video.as_ref().with_context(|| format!("{} 没有视频轨", src.info.file_name))?;
+    let frames = (dur * spec::FPS as f64).round() as u64;
     let mut input = tools::hwaccel_args(job.hwaccel);
-    input.extend([s("-ss"), format!("{:.6}", job.start), s("-t"), format!("{dur:.6}"), s("-i"), job.input.to_string_lossy().into()]);
+    input.extend([s("-ss"), format!("{:.6}", src.start), s("-t"), format!("{:.6}", dur * src.speed + 0.2), s("-i"), src.path.to_string_lossy().into()]);
     let n = encs.len();
-    let mut graph = format!("[0:{}]fps={}", v.index, spec::FPS);
+    let mut graph = format!("[0:{}]", v.index);
+    if src.needs_speed() {
+        graph += &format!("setpts=(PTS-STARTPTS)/{:.9},", src.speed);
+    }
+    graph += &format!("fps={}", spec::FPS);
     if n > 1 {
         graph += &format!(",split={n}{}", (0..n).map(|i| format!("[t{i}]")).collect::<String>());
         for (i, e) in encs.iter().enumerate() {
@@ -204,8 +246,9 @@ fn encode(job: &ExportJob, info: &MediaInfo, master: &Path, work: &Path, encs: &
         for (i, e) in encs.iter().enumerate() {
             args.extend([s("-map"), format!("[v{i}]")]);
             args.extend(x264_args(e.profile, e.kbps, job.quality));
+            args.extend([s("-frames:v"), s(frames)]);
             if pass > 0 {
-                let log = work.join(format!("pass_{:?}", e.profile));
+                let log = work.join(format!("{}_pass", e.tmp.file_stem().unwrap().to_string_lossy()));
                 args.extend([s("-pass"), s(pass), s("-passlogfile"), log.to_string_lossy().into()]);
             }
             if pass == 1 {
@@ -233,15 +276,16 @@ pub fn selected_streams<'a>(info: &'a MediaInfo, wanted: &[usize]) -> Vec<&'a Au
 /// Builds the shared audio master (trim, mix, optional AI denoise and loudness
 /// normalisation) and encodes it once to AAC so every output carries
 /// bit-identical audio.
-pub(crate) fn build_master(job: &ExportJob, info: &MediaInfo, work: &Path, dur: f64, tracker: &Tracker, cancel: &Cancel) -> Result<PathBuf> {
-    let streams = selected_streams(info, &job.audio_streams);
+pub(crate) fn build_master(job: &ExportJob, src: &Src, work: &Path, dur: f64, tracker: &Tracker, cancel: &Cancel) -> Result<PathBuf> {
+    let streams = selected_streams(&src.info, &src.streams);
     let raw = work.join("audio_raw.wav");
-    let mut args = vec![s("-ss"), format!("{:.6}", job.start), s("-t"), format!("{dur:.6}"), s("-i"), job.input.to_string_lossy().into()];
+    let src_dur = dur * src.speed;
+    let mut args = vec![s("-ss"), format!("{:.6}", src.start), s("-t"), format!("{src_dur:.6}"), s("-i"), src.path.to_string_lossy().into()];
     if streams.is_empty() {
         args.extend([s("-f"), s("lavfi"), s("-t"), format!("{dur:.6}"), s("-i"), s("anullsrc=r=48000:cl=stereo"), s("-map"), s("1:a")]);
     } else {
         let mono = job.denoise.is_some();
-        args.extend([s("-filter_complex"), audio::mix_graph(0, &streams, mono, Some(dur)), s("-map"), s("[aout]")]);
+        args.extend([s("-filter_complex"), audio::mix_graph(0, &streams, mono, Some(src_dur)), s("-map"), s("[aout]")]);
     }
     args.extend([s("-vn"), s("-ar"), s("48000"), s("-c:a"), s("pcm_f32le"), raw.to_string_lossy().into()]);
     runner::ffmpeg(&args, dur, cancel, tracker.stage("audio"))?;
@@ -253,6 +297,9 @@ pub(crate) fn build_master(job: &ExportJob, info: &MediaInfo, work: &Path, dur: 
 
     let mut master_stage = tracker.stage("master");
     let mut af = Vec::new();
+    if src.needs_speed() {
+        af.push(format!("atempo={:.9}", src.speed));
+    }
     if job.denoise.is_some() && !streams.is_empty() {
         af.push(s("pan=stereo|c0=c0|c1=c0"));
     }
@@ -276,16 +323,84 @@ pub fn work_dir() -> PathBuf {
     std::env::temp_dir().join("dmvfx").join(format!("job-{t}"))
 }
 
+fn camera_stages(quality: Quality, cams: &[(&'static str, &'static str, &'static str)], stages: &mut Vec<(&'static str, String, f64)>) {
+    let share = 0.73 / cams.len() as f64;
+    for (label, k1, k2) in cams {
+        let prefix = if cams.len() > 1 { format!("{label} · ") } else { String::new() };
+        match quality {
+            Quality::Standard => {
+                stages.push((k1, format!("{prefix}第一遍：画面分析"), share * 0.41));
+                stages.push((k2, format!("{prefix}第二遍：压制输出"), share * 0.59));
+            }
+            Quality::Fast => stages.push((k2, format!("{prefix}压制输出"), share)),
+        }
+    }
+}
+
+fn move_into(tmp: &Path, dest: &Path) -> Result<()> {
+    if std::fs::rename(tmp, dest).is_err() {
+        std::fs::copy(tmp, dest).context("无法写入输出文件")?;
+        let _ = std::fs::remove_file(tmp);
+    }
+    Ok(())
+}
+
+/// MD5 of the compressed audio packets, to prove both cameras carry the same audio.
+pub fn audio_digest(path: &Path, cancel: &Cancel) -> Result<String> {
+    let mut cmd = tools::command(tools::FFMPEG);
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-i"]).arg(path).args(["-map", "0:a:0", "-c", "copy", "-f", "md5", "-"]);
+    let out = runner::output(cmd, cancel)?;
+    Ok(String::from_utf8_lossy(&out).trim().trim_start_matches("MD5=").to_string())
+}
+
+fn video_frames(path: &Path) -> Result<u64> {
+    let info = probe::probe(path)?;
+    let v = info.video.context("输出文件没有视频轨")?;
+    Ok((v.duration.unwrap_or(info.duration) * spec::FPS as f64).round() as u64)
+}
+
 pub fn run(job: &ExportJob, cancel: &Cancel, on_progress: &dyn Fn(Progress)) -> Result<ExportResult> {
     let started = Instant::now();
     if !job.want_720 && !job.want_1080 {
         bail!("请至少选择一个输出版本");
     }
     let info = probe::probe(&job.input)?;
-    let dur = job.end.min(info.duration) - job.start.max(0.0);
+    let aux_info = job.aux.as_ref().map(|a| probe::probe(&a.input)).transpose()?;
+    let start = job.start.max(0.0);
+    let mut end = job.end.min(info.duration);
+    if let (Some(a), Some(ai)) = (&job.aux, &aux_info) {
+        end = end.min((ai.duration - a.alignment.offset) / a.alignment.speed);
+        if a.alignment.map(start) < -0.02 {
+            bail!("入点早于辅机位开机时间，请先自动同步或把入点往后调");
+        }
+    }
+    let dur = ((end - start) * spec::FPS as f64).floor() / spec::FPS as f64;
     if dur < 1.0 {
         bail!("裁切后的时长太短");
     }
+    let main_src = Src { path: job.input.clone(), info: info.clone(), streams: job.audio_streams.clone(), start, speed: 1.0 };
+    let aux_src = job.aux.as_ref().zip(aux_info).map(|(a, ai)| Src {
+        path: a.input.clone(),
+        info: ai,
+        streams: a.audio_streams.clone(),
+        start: a.alignment.map(start).max(0.0),
+        speed: a.alignment.speed,
+    });
+    let dual = aux_src.is_some();
+    let mut cams: Vec<(&Src, &'static str, &'static str, &'static str)> = Vec::new();
+    if !dual || job.want_main {
+        cams.push((&main_src, MAIN_LABEL, "pass1", "pass2"));
+    }
+    if let Some(a) = aux_src.as_ref().filter(|_| job.want_aux) {
+        cams.push((a, AUX_LABEL, "pass1b", "pass2b"));
+    }
+    if cams.is_empty() {
+        bail!("请至少选择一个机位");
+    }
+    let audio_src = match (&aux_src, job.audio_from_aux) {
+        (Some(a), true) => a,
+        _ => &main_src,
+    };
     std::fs::create_dir_all(&job.out_dir).context("无法创建输出文件夹")?;
     let work = work_dir();
     std::fs::create_dir_all(&work)?;
@@ -295,33 +410,34 @@ pub fn run(job: &ExportJob, cancel: &Cancel, on_progress: &dyn Fn(Progress)) -> 
         stages.push(("denoise", s("AI 人声降噪"), 0.12));
     }
     stages.push(("master", s(if job.loudnorm { "响度标准化与音频编码" } else { "音频编码" }), 0.02));
-    match job.quality {
-        Quality::Standard => {
-            stages.push(("pass1", s("第一遍：画面分析"), 0.30));
-            stages.push(("pass2", s("第二遍：压制输出"), 0.43));
-        }
-        Quality::Fast => stages.push(("pass2", s("压制输出"), 0.73)),
-    }
+    let keys: Vec<_> = cams.iter().map(|c| (c.1, c.2, c.3)).collect();
+    camera_stages(job.quality, &keys, &mut stages);
     stages.push(("check", s("参数自检"), 0.08));
     stages.push(("retry1", s("超限自动重压：分析"), 0.0));
     stages.push(("retry2", s("超限自动重压：压制"), 0.0));
     let tracker = Tracker { stages, started, cb: on_progress };
 
     let result = (|| -> Result<ExportResult> {
-        let master = build_master(job, &info, &work, dur, &tracker, cancel)?;
+        let master = build_master(job, audio_src, &work, dur, &tracker, cancel)?;
         let pl = plan(dur, job.max_kbps_720, job.kbps_1080);
-        let mut encs = Vec::new();
-        if job.want_720 {
-            encs.push(Encode { profile: Profile::P720, kbps: pl.kbps_720, tmp: work.join("out_720.mp4") });
+        let mut pending = Vec::new();
+        for (ci, (src, label, k1, k2)) in cams.iter().enumerate() {
+            let mut encs = Vec::new();
+            if job.want_720 {
+                encs.push(Encode { profile: Profile::P720, kbps: pl.kbps_720, tmp: work.join(format!("cam{ci}_720.mp4")) });
+            }
+            if job.want_1080 {
+                encs.push(Encode { profile: Profile::P1080, kbps: job.kbps_1080, tmp: work.join(format!("cam{ci}_1080.mp4")) });
+            }
+            encode(job, src, &master, &work, &encs, dur, &tracker, (k1, k2), cancel)?;
+            for e in encs {
+                pending.push((*src, *label, e));
+            }
         }
-        if job.want_1080 {
-            encs.push(Encode { profile: Profile::P1080, kbps: job.kbps_1080, tmp: work.join("out_1080.mp4") });
-        }
-        encode(job, &info, &master, &work, &encs, dur, &tracker, ("pass1", "pass2"), cancel)?;
 
         let mut outputs = Vec::new();
-        let n = encs.len() as f64;
-        for (i, e) in encs.iter_mut().enumerate() {
+        let n = pending.len() as f64;
+        for (i, (src, label, mut e)) in pending.into_iter().enumerate() {
             let mut check_stage = tracker.stage("check");
             let mut report = check::check(&e.tmp, e.profile, dur, cancel, |f| check_stage((i as f64 + f) / n))?;
             let mut attempts = 1;
@@ -330,22 +446,34 @@ pub fn run(job: &ExportJob, cancel: &Cancel, on_progress: &dyn Fn(Progress)) -> 
                 let ratio = spec::TARGET_720_BYTES as f64 / report.size as f64;
                 e.kbps = ((e.kbps as f64 * ratio * 0.97) as u32).max(spec::MIN_720_VIDEO_KBPS);
                 let one = [Encode { profile: e.profile, kbps: e.kbps, tmp: e.tmp.clone() }];
-                encode(job, &info, &master, &work, &one, dur, &tracker, ("retry1", "retry2"), cancel)?;
+                encode(job, src, &master, &work, &one, dur, &tracker, ("retry1", "retry2"), cancel)?;
                 report = check::check(&e.tmp, e.profile, dur, cancel, |_| {})?;
             }
-            let dest = unique_path(&job.out_dir, &format!("{}_{}", job.base_name, e.profile.suffix()), "mp4");
-            if std::fs::rename(&e.tmp, &dest).is_err() {
-                std::fs::copy(&e.tmp, &dest).context("无法写入输出文件")?;
-                let _ = std::fs::remove_file(&e.tmp);
-            }
+            let stem = if dual { format!("{}_{}_{}", job.base_name, label, e.profile.suffix()) } else { format!("{}_{}", job.base_name, e.profile.suffix()) };
+            let dest = unique_path(&job.out_dir, &stem, "mp4");
+            move_into(&e.tmp, &dest)?;
             report.path = dest.to_string_lossy().to_string();
-            let report_path = if job.write_report {
+            let camera = if dual { label.to_string() } else { String::new() };
+            outputs.push(OutputResult { camera, profile: e.profile, path: report.path.clone(), size: report.size, video_kbps: e.kbps, attempts, report, report_path: None });
+        }
+
+        if dual && cams.len() > 1 {
+            let digests = outputs.iter().map(|o| audio_digest(Path::new(&o.path), cancel)).collect::<Result<Vec<_>>>()?;
+            let frames = outputs.iter().map(|o| video_frames(Path::new(&o.path))).collect::<Result<Vec<_>>>()?;
+            let same_audio = digests.windows(2).all(|w| w[0] == w[1]);
+            let same_len = frames.windows(2).all(|w| w[0] == w[1]);
+            let frame_list = frames.iter().map(|f| f.to_string()).collect::<Vec<_>>().join(" / ");
+            for o in outputs.iter_mut() {
+                check::push_item(&mut o.report, "双机位画面时长一致", "所有输出帧数相同", format!("{frame_list} 帧"), same_len);
+                check::push_item(&mut o.report, "双机位音频完全相同", "音频数据逐字节一致", if same_audio { s("一致") } else { s("不一致") }, same_audio);
+            }
+        }
+        if job.write_report {
+            for o in outputs.iter_mut() {
+                let dest = Path::new(&o.path);
                 let rp = dest.with_file_name(format!("{}_自检报告.txt", dest.file_stem().unwrap().to_string_lossy()));
-                std::fs::write(&rp, report.to_text()).ok().map(|_| rp.to_string_lossy().to_string())
-            } else {
-                None
-            };
-            outputs.push(OutputResult { profile: e.profile, path: report.path.clone(), size: report.size, video_kbps: e.kbps, attempts, report, report_path });
+                o.report_path = std::fs::write(&rp, o.report.to_text()).ok().map(|_| rp.to_string_lossy().to_string());
+            }
         }
         tracker.emit("check", 1.0);
         let pass = outputs.iter().all(|o| o.report.pass);

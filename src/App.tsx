@@ -6,14 +6,24 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
   api, clock, dirname, mb, stem, timecode,
-  type DenoiseLevel, type DenoisePreview, type ExportResult, type MediaInfo, type Plan, type Progress, type Quality, type ToolStatus,
+  type Alignment, type AutoTrim, type SyncResult, type DenoiseLevel, type DenoisePreview, type ExportResult, type MediaInfo, type Plan, type Progress, type Quality, type ToolStatus,
 } from "./api";
 import { LogoMark } from "./components/Logo";
-import { Timeline } from "./components/Timeline";
+import { Timeline, type Lane, type Marker } from "./components/Timeline";
 
 const VIDEO_EXT = ["mp4", "mov", "mxf", "m4v", "mts", "m2ts", "avi", "mkv"];
 const PEAKS_PER_SEC = 50;
 const isMac = navigator.userAgent.includes("Mac");
+const MAIN = "1-主机位";
+const AUX = "2-辅机位";
+const isVideo = (p: string) => VIDEO_EXT.includes(p.split(".").pop()?.toLowerCase() || "");
+
+interface Cam { info: MediaInfo; src: string | null; streams: number[]; peaks: number[]; proxyPct: number | null }
+
+function defaultStreams(mi: MediaInfo): number[] {
+  const monos = mi.audio.filter((a) => a.channels === 1);
+  return monos.length >= 2 && monos.length === mi.audio.length ? monos.slice(0, 2).map((a) => a.index) : mi.audio.slice(0, 1).map((a) => a.index);
+}
 
 function usePersisted<T>(key: string, init: T): [T, (v: T) => void] {
   const [v, setV] = useState<T>(() => {
@@ -102,6 +112,29 @@ export default function App() {
   const [abPlaying, setAbPlaying] = useState(false);
   const [abError, setAbError] = useState<string | null>(null);
 
+  const [aux, setAux] = useState<Cam | null>(null);
+  const [auxLoading, setAuxLoading] = useState(false);
+  const [auxError, setAuxError] = useState<string | null>(null);
+  const [alignment, setAlignment] = useState<Alignment>({ offset: 0, speed: 1 });
+  const [sync, setSync] = useState<SyncResult | null>(null);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [audioFrom, setAudioFrom] = useState<"main" | "aux">("main");
+  const [wantMain, setWantMain] = usePersisted("wantMain", true);
+  const [wantAux, setWantAux] = usePersisted("wantAux", true);
+  const [trimInfo, setTrimInfo] = useState<AutoTrim | null>(null);
+  const [trimBusy, setTrimBusy] = useState(false);
+  const [trimError, setTrimError] = useState<string | null>(null);
+  const [analyzePct, setAnalyzePct] = useState(0);
+  const auxVideo = useRef<HTMLVideoElement>(null);
+  const auxSeq = useRef(0);
+  const auxRef = useRef<Cam | null>(null);
+  auxRef.current = aux;
+  const infoRef = useRef<MediaInfo | null>(null);
+  infoRef.current = info;
+  const alignRef = useRef(alignment);
+  alignRef.current = alignment;
+
   const video = useRef<HTMLVideoElement>(null);
   const audioA = useRef<HTMLAudioElement>(null);
   const audioB = useRef<HTMLAudioElement>(null);
@@ -111,13 +144,44 @@ export default function App() {
   const duration = info?.duration || 0;
   const trimmed = Math.max(0, outPoint - inPoint);
   const snap = useCallback((t: number) => Math.round(t * fps) / fps, [fps]);
+  const dual = !!info && !!aux;
+  const auxStart = aux ? -alignment.offset / alignment.speed : 0;
+  const auxLen = aux ? aux.info.duration / alignment.speed : 0;
+  const valid = useMemo<[number, number] | null>(
+    () => (dual ? [Math.ceil(Math.max(0, auxStart) * fps - 1e-6) / fps, Math.floor(Math.min(duration, auxStart + auxLen) * fps + 1e-6) / fps] : null),
+    [dual, auxStart, auxLen, duration, fps],
+  );
+  const toAux = (t: number) => alignment.offset + alignment.speed * t;
+  const fromAux = (t: number) => (t - alignment.offset) / alignment.speed;
+  const audioAux = dual && audioFrom === "aux";
+  const auxOut = dual && (toAux(current) < 0 || toAux(current) > (aux?.info.duration ?? 0));
+
+  const followAux = useCallback((t: number, play: boolean) => {
+    const av = auxVideo.current;
+    const a = alignRef.current;
+    if (!av) return;
+    const want = a.offset + a.speed * t;
+    if (want < 0 || want > (av.duration || Infinity)) {
+      if (!av.paused) av.pause();
+      return;
+    }
+    av.playbackRate = a.speed;
+    if (Math.abs(av.currentTime - want) > (play ? 0.12 : 0.001)) av.currentTime = want;
+    if (play && av.paused) av.play().catch(() => {});
+    if (!play && !av.paused) av.pause();
+  }, []);
 
   useEffect(() => {
     api.toolStatus().then(setTools).catch(() => setTools([]));
   }, []);
 
   useEffect(() => {
-    const un = listen<{ path: string; fraction: number }>("proxy-progress", (e) => setProxyPct(e.payload.fraction));
+    const un = listen<{ path: string; fraction: number }>("proxy-progress", (e) => {
+      const a = auxRef.current;
+      if (a && e.payload.path === a.info.path && a.src === null) setAux({ ...a, proxyPct: e.payload.fraction });
+      else setProxyPct(e.payload.fraction);
+    });
+    const un3 = listen<number>("analyze-progress", (e) => setAnalyzePct(e.payload));
     const un2 = listen<Progress>("export-progress", (e) => {
       setProgress(e.payload);
       setStageLog((log) => (log[log.length - 1] === e.payload.label ? log : [...log, e.payload.label]));
@@ -125,6 +189,7 @@ export default function App() {
     return () => {
       un.then((f) => f());
       un2.then((f) => f());
+      un3.then((f) => f());
     };
   }, []);
 
@@ -141,8 +206,9 @@ export default function App() {
       const mi = await api.probe(path);
       if (seq !== loadSeq.current) return;
       if (!mi.video) throw new Error("这个文件里没有视频画面");
-      const monos = mi.audio.filter((a) => a.channels === 1);
-      const def = monos.length >= 2 && monos.length === mi.audio.length ? monos.slice(0, 2).map((a) => a.index) : mi.audio.slice(0, 1).map((a) => a.index);
+      const def = defaultStreams(mi);
+      setSync(null);
+      setTrimInfo(null);
       setInfo(mi);
       setStreams(def);
       setIn(0);
@@ -167,21 +233,76 @@ export default function App() {
     }
   }, []);
 
+  const loadAux = useCallback(async (path: string) => {
+    const seq = ++auxSeq.current;
+    setAuxLoading(true);
+    setAuxError(null);
+    setSync(null);
+    setTrimInfo(null);
+    setAlignment({ offset: 0, speed: 1 });
+    setResult(null);
+    try {
+      const mi = await api.probe(path);
+      if (seq !== auxSeq.current) return;
+      if (!mi.video) throw new Error("这个文件里没有视频画面");
+      const def = defaultStreams(mi);
+      const cam: Cam = { info: mi, src: null, streams: def, peaks: [], proxyPct: mi.needsProxy ? 0 : null };
+      setAux(cam);
+      api.waveform(path, def).then((p) => seq === auxSeq.current && setAux((c) => (c ? { ...c, peaks: p } : c))).catch(() => {});
+      const srcPath = mi.needsProxy ? await api.proxy(path, def, true) : path;
+      if (seq !== auxSeq.current) return;
+      setAux((c) => (c ? { ...c, src: convertFileSrc(srcPath), proxyPct: null } : c));
+    } catch (e) {
+      if (seq === auxSeq.current) setAuxError(String(e));
+    } finally {
+      if (seq === auxSeq.current) setAuxLoading(false);
+    }
+  }, []);
+
+  const removeAux = () => {
+    auxSeq.current++;
+    setAux(null);
+    setAuxError(null);
+    setSync(null);
+    setAudioFrom("main");
+    setAlignment({ offset: 0, speed: 1 });
+  };
+
+  const swapCams = () => {
+    if (!info || !aux) return;
+    const m = info.path;
+    load(aux.info.path);
+    loadAux(m);
+  };
+
   useEffect(() => {
     const un = getCurrentWebview().onDragDropEvent((e) => {
-      if (e.payload.type === "drop" && e.payload.paths.length) {
-        const p = e.payload.paths.find((x) => VIDEO_EXT.includes(x.split(".").pop()?.toLowerCase() || ""));
-        if (p) load(p);
-      }
+      if (e.payload.type !== "drop") return;
+      const vids = e.payload.paths.filter(isVideo);
+      if (!vids.length) return;
+      const dpr = window.devicePixelRatio || 1;
+      const el = document.elementFromPoint(e.payload.position.x / dpr, e.payload.position.y / dpr);
+      const slot = el?.closest("[data-slot]")?.getAttribute("data-slot");
+      if (vids.length >= 2) {
+        load(vids[0]);
+        loadAux(vids[1]);
+      } else if (slot === "aux") loadAux(vids[0]);
+      else if (slot === "main" || !infoRef.current) load(vids[0]);
+      else if (!auxRef.current) loadAux(vids[0]);
+      else load(vids[0]);
     });
     return () => {
       un.then((f) => f());
     };
-  }, [load]);
+  }, [load, loadAux]);
 
   const pickFile = async () => {
     const p = await open({ multiple: false, directory: false, filters: [{ name: "视频文件", extensions: [...VIDEO_EXT, ...VIDEO_EXT.map((e) => e.toUpperCase())] }] });
     if (typeof p === "string") load(p);
+  };
+  const pickAux = async () => {
+    const p = await open({ multiple: false, directory: false, filters: [{ name: "视频文件", extensions: [...VIDEO_EXT, ...VIDEO_EXT.map((e) => e.toUpperCase())] }] });
+    if (typeof p === "string") loadAux(p);
   };
   const pickDir = async () => {
     const p = await open({ directory: true, defaultPath: outDir || undefined });
@@ -204,19 +325,33 @@ export default function App() {
     if (!playing) return;
     let raf = 0;
     const tick = () => {
-      if (video.current) setCurrent(video.current.currentTime);
+      if (video.current) {
+        setCurrent(video.current.currentTime);
+        followAux(video.current.currentTime, true);
+      }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [playing]);
+  }, [playing, followAux]);
+
+  useEffect(() => {
+    if (!playing) followAux(video.current?.currentTime ?? current, false);
+  }, [alignment, aux?.src]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!valid) return;
+    setIn(Math.min(Math.max(inPoint, valid[0]), valid[1] - 1));
+    setOut(Math.max(Math.min(outPoint, valid[1]), valid[0] + 1));
+  }, [valid?.[0], valid?.[1]]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const seek = useCallback((t: number) => {
     const v = video.current;
     const nt = Math.min(Math.max(0, t), duration);
     if (v) v.currentTime = nt;
     setCurrent(nt);
-  }, [duration]);
+    followAux(nt, false);
+  }, [duration, followAux]);
 
   const togglePlay = useCallback(() => {
     const v = video.current;
@@ -264,7 +399,9 @@ export default function App() {
     setAbBusy(true);
     setAbError(null);
     try {
-      const r = await api.denoisePreview(info.path, streams, current, 12, level, loudnorm);
+      const r = audioAux && aux
+        ? await api.denoisePreview(aux.info.path, aux.streams, Math.max(0, toAux(current)), 12, level, loudnorm)
+        : await api.denoisePreview(info.path, streams, current, 12, level, loudnorm);
       setAb(r);
       setAbSide("b");
       setTimeout(() => playAb(true), 50);
@@ -313,6 +450,8 @@ export default function App() {
         input: info.path, start: inPoint, end: outPoint, audioStreams: streams,
         denoise: denoiseOn ? level : null, loudnorm, outDir, baseName: baseName.trim() || stem(info.path),
         want720, want1080, kbps1080, maxKbps720: 3000, quality, hwaccel: true, writeReport: true,
+        aux: dual && aux ? { input: aux.info.path, audioStreams: aux.streams, alignment } : null,
+        audioFromAux: audioAux, wantMain: !dual || wantMain, wantAux: dual && wantAux,
       });
       setResult(r);
     } catch (e) {
@@ -323,13 +462,92 @@ export default function App() {
   };
 
   const toolsMissing = tools && tools.some((t) => !t.ok);
-  const canExport = !!info && trimmed >= 1 && (want720 || want1080) && !!outDir && !running;
+  const canExport = !!info && trimmed >= 1 && (want720 || want1080) && !!outDir && !running && (!dual || wantMain || wantAux);
+
+  const runSync = async () => {
+    if (!info || !aux) return;
+    video.current?.pause();
+    setSyncBusy(true);
+    setSyncError(null);
+    setAnalyzePct(0);
+    try {
+      const r = await api.syncCameras(info.path, streams, aux.info.path, aux.streams);
+      setSync(r);
+      setAlignment(r.alignment);
+      setTrimInfo(null);
+      const a = Math.ceil(r.overlapStart * fps - 1e-6) / fps;
+      const b = Math.floor(r.overlapEnd * fps + 1e-6) / fps;
+      setIn(a);
+      setOut(b);
+      seek(a);
+    } catch (e) {
+      setSyncError(String(e));
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const nudge = (frames: number) => setAlignment({ ...alignment, offset: alignment.offset + frames / fps });
+
+  const runAutoTrim = async () => {
+    if (!info) return;
+    video.current?.pause();
+    setTrimBusy(true);
+    setTrimError(null);
+    setAnalyzePct(0);
+    const [a, b] = valid ?? [0, duration];
+    try {
+      const r = audioAux && aux
+        ? await api.autoTrim(aux.info.path, aux.streams, toAux(a), toAux(b))
+        : await api.autoTrim(info.path, streams, a, b);
+      const conv = (t: number) => Math.min(b, Math.max(a, snap(audioAux ? fromAux(t) : t)));
+      const mapped: AutoTrim = {
+        start: r.start && { ...r.start, time: conv(r.start.time) },
+        end: r.end && { ...r.end, time: conv(r.end.time) },
+        phrases: r.phrases.map((p) => ({ ...p, start: audioAux ? fromAux(p.start) : p.start, end: audioAux ? fromAux(p.end) : p.end })),
+        claps: r.claps.map((c) => (audioAux ? fromAux(c) : c)),
+      };
+      setTrimInfo(mapped);
+      const ni = mapped.start ? mapped.start.time : inPoint;
+      const no = mapped.end ? mapped.end.time : outPoint;
+      if (no - ni >= 1) {
+        setIn(ni);
+        setOut(no);
+        seek(ni);
+      }
+    } catch (e) {
+      setTrimError(String(e));
+    } finally {
+      setTrimBusy(false);
+    }
+  };
+
+  const setAuxStreams = (st: number[]) => {
+    if (!aux) return;
+    setAux({ ...aux, streams: st });
+    setAb(null);
+    api.waveform(aux.info.path, st).then((p) => setAux((c) => (c ? { ...c, peaks: p } : c))).catch(() => {});
+  };
+  const audCam = audioAux && aux ? { info: aux.info, streams: aux.streams, set: setAuxStreams } : { info, streams, set: setStreams };
+
+  const lanes: Lane[] | undefined = dual && aux ? [
+    { kind: "video", label: `${MAIN} 画面`, start: 0, duration, tone: "main" },
+    { kind: "video", label: `${AUX} 画面`, start: auxStart, duration: auxLen, tone: "aux" },
+    { kind: "audio", label: `${MAIN} 音频`, start: 0, duration, peaks, tone: "main", badge: audioFrom === "main" ? "输出用此音频" : undefined },
+    { kind: "audio", label: `${AUX} 音频`, start: auxStart, duration: auxLen, peaks: aux.peaks, tone: "aux", badge: audioFrom === "aux" ? "输出用此音频" : undefined },
+  ] : undefined;
+  const tlRange: [number, number] | undefined = dual ? [Math.min(0, auxStart), Math.max(duration, auxStart + auxLen)] : undefined;
+  const markers: Marker[] = [];
+  if (trimInfo?.start) markers.push({ t: trimInfo.start.time, label: "开始" });
+  if (trimInfo?.end) markers.push({ t: trimInfo.end.time, label: "结束" });
+  const offsetText = (o: number) => `${AUX}比${MAIN}${o >= 0 ? "早" : "晚"}开机 ${Math.abs(o).toFixed(3)} 秒`;
   const sizePct = plan ? Math.min(100, (plan.estBytes720 / plan.limitBytes720) * 100) : 0;
   const v = info?.video;
 
   const quickTrim = (head: number | null, tail: number | null) => {
-    if (head !== null) setIn(Math.min(snap(head), outPoint - 1));
-    if (tail !== null) setOut(Math.max(snap(duration - tail), inPoint + 1));
+    const [a, b] = valid ?? [0, duration];
+    if (head !== null) setIn(Math.min(snap(a + head), outPoint - 1));
+    if (tail !== null) setOut(Math.max(snap(b - tail), inPoint + 1));
   };
 
   const eta = useMemo(() => {
@@ -356,20 +574,30 @@ export default function App() {
               <i />{toolsMissing ? "压制引擎缺失" : "压制引擎就绪"}
             </span>
           )}
-          <span className="version">v0.1.0</span>
+          <span className="version">v0.2.0</span>
         </div>
       </header>
 
       <main className="workspace">
         <section className="stage">
-          <div className={`player card ${!info ? "empty" : ""}`}>
+          <div className={`player card ${!info ? "empty" : ""} ${info && (aux || auxLoading || auxError) ? "dual" : ""}`}>
             {!info && !loading && (
-              <button className="dropzone" onClick={pickFile}>
-                <div className="drop-ring">{Icon.film}</div>
-                <div className="drop-title">拖入视频，或点击选择文件</div>
-                <div className="drop-sub">支持索尼 FX3 / FX6 拍摄的 MP4、MXF，4K 10bit 素材会自动生成预览</div>
-                <div className="drop-tags"><span>MP4</span><span>MOV</span><span>MXF</span><span>4K</span><span>10bit 4:2:2</span></div>
-              </button>
+              <div className="dropzone dual-drop">
+                <div className="drop-slots">
+                  <button className="drop-slot main" data-slot="main" onClick={pickFile}>
+                    <div className="drop-ring">{Icon.film}</div>
+                    <div className="drop-title">{MAIN}</div>
+                    <div className="drop-sub">拖入主机位文件，或点击选择</div>
+                  </button>
+                  <button className="drop-slot aux" data-slot="aux" onClick={pickAux}>
+                    <div className="drop-ring aux">{aux ? Icon.check : Icon.film}</div>
+                    <div className="drop-title">{AUX}</div>
+                    <div className="drop-sub">{aux ? aux.info.fileName : "双机位时拖入辅机位文件（可选）"}</div>
+                  </button>
+                </div>
+                <div className="drop-sub">支持索尼 FX3 / FX6 拍摄的 MP4、MXF，4K 10bit 素材会自动生成预览 · 同时拖入两个文件会自动分配，可再互换</div>
+                <div className="drop-tags"><span>MP4</span><span>MOV</span><span>MXF</span><span>4K</span><span>10bit 4:2:2</span><span>双机位音频同步</span></div>
+              </div>
             )}
             {loading && !src && (
               <div className="player-overlay">
@@ -391,16 +619,33 @@ export default function App() {
               </div>
             )}
             {src && (
+              <div className="pane main" data-slot="main">
               <video
                 ref={video}
+                muted={audioAux}
                 src={src}
                 onPlay={() => setPlaying(true)}
-                onPause={() => setPlaying(false)}
+                onPause={(e) => { setPlaying(false); followAux(e.currentTarget.currentTime, false); }}
                 onTimeUpdate={(e) => !playing && setCurrent(e.currentTarget.currentTime)}
                 onSeeked={(e) => setCurrent(e.currentTarget.currentTime)}
                 onClick={togglePlay}
                 preload="auto"
               />
+              {dual && <span className="pane-tag main">{MAIN}{!audioAux && " · 声音"}</span>}
+              </div>
+            )}
+            {info && (aux || auxLoading || auxError) && (
+              <div className="pane aux" data-slot="aux">
+                {aux?.src ? (
+                  <video ref={auxVideo} src={aux.src} muted={!audioAux} preload="auto" onClick={togglePlay} />
+                ) : (
+                  <div className="pane-wait">
+                    {auxError ? <span className="bad">{auxError}</span> : <><span className="spinner" /><span>{aux?.proxyPct != null ? `正在生成${AUX}预览 ${Math.round(aux.proxyPct * 100)}%` : `正在读取${AUX}…`}</span></>}
+                  </div>
+                )}
+                {auxOut && aux?.src && <div className="pane-off">此时间点{AUX}还没开机或已关机</div>}
+                <span className="pane-tag aux">{AUX}{audioAux && " · 声音"}{!sync && aux && " · 未同步"}</span>
+              </div>
             )}
             {src && (
               <div className="tc-overlay">
@@ -432,7 +677,7 @@ export default function App() {
 
           <div className="card timeline-card">
             {info ? (
-              <Timeline duration={duration} fps={fps} peaks={peaks} peaksPerSec={PEAKS_PER_SEC} current={current} inPoint={inPoint} outPoint={outPoint} onSeek={seek} onIn={setIn} onOut={setOut} />
+              <Timeline duration={duration} lanes={lanes} range={tlRange} valid={valid} markers={markers} fps={fps} peaks={peaks} peaksPerSec={PEAKS_PER_SEC} current={current} inPoint={inPoint} outPoint={outPoint} onSeek={seek} onIn={setIn} onOut={setOut} />
             ) : (
               <div className="timeline-empty">{Icon.wave}<span>导入视频后，这里显示音频波形，用于精确掐头去尾</span></div>
             )}
@@ -442,7 +687,7 @@ export default function App() {
                 {[5, 10, 15].map((s) => <button key={s} className="chip" onClick={() => quickTrim(s, null)}>开头 {s} 秒</button>)}
                 <span className="gap">去尾</span>
                 {[5, 10, 15].map((s) => <button key={s} className="chip" onClick={() => quickTrim(null, s)}>结尾 {s} 秒</button>)}
-                <button className="chip subtle" onClick={() => { setIn(0); setOut(duration); }}>还原</button>
+                <button className="chip subtle" onClick={() => { setIn(valid ? valid[0] : 0); setOut(valid ? valid[1] : duration); }}>还原</button>
                 <span className="keys">空格 播放 · ←/→ 逐帧 · Shift+←/→ 1秒 · J/L 后退/前进5秒</span>
               </div>
             )}
@@ -450,6 +695,63 @@ export default function App() {
         </section>
 
         <aside className="side">
+          <div className="card panel cams">
+            <div className="panel-head"><h3>双机位</h3>{dual && <button className="link" onClick={swapCams}>互换机位</button>}</div>
+            <button className={`cam-slot main ${info ? "filled" : ""}`} data-slot="main" onClick={pickFile}>
+              <span className="cam-tag main">{MAIN}</span>
+              <span className="cam-file">{info ? info.fileName : "拖入或点击导入"}</span>
+            </button>
+            <div className={`cam-slot aux ${aux ? "filled" : ""}`} data-slot="aux" onClick={pickAux} role="button">
+              <span className="cam-tag aux">{AUX}</span>
+              <span className="cam-file">{aux ? aux.info.fileName : auxLoading ? "读取中…" : "拖入辅机位文件（可选）"}</span>
+              {aux && <button className="link" onClick={(e) => { e.stopPropagation(); removeAux(); }}>移除</button>}
+            </div>
+            {dual && (
+              <>
+                <button className="btn primary sync-btn" onClick={runSync} disabled={syncBusy || trimBusy}>
+                  {syncBusy ? <><span className="spinner tiny" />正在比对两条音轨波形… {Math.round(analyzePct * 100)}%</> : sync ? "重新自动同步" : "一键自动音画同步"}
+                </button>
+                {syncError && <div className="note bad mono">{syncError}</div>}
+                {sync && (
+                  <div className={`sync-result ${sync.reliable ? "good" : "warn"}`}>
+                    <div className="sr-main">{sync.reliable ? Icon.check : Icon.cross}<b>{sync.reliable ? "已对齐" : "匹配度低，请人工确认"}</b></div>
+                    <div className="muted small">{offsetText(alignment.offset)}</div>
+                    <div className="muted small">共同有效时长 {clock(sync.overlapEnd - sync.overlapStart)}，两端多余部分已标灰</div>
+                    <div className="muted small">{sync.driftCorrected ? `检测到两台相机时钟漂移 ${sync.driftMs.toFixed(0)} 毫秒，已自动补偿` : "开头结尾都已对齐（漂移小于 1 帧）"}</div>
+                    {!sync.reliable && <div className="note warn">请确认两个文件是同一场拍摄，必要时用下方按钮逐帧微调。</div>}
+                  </div>
+                )}
+                <div className="nudge-row">
+                  <span className="muted small">辅机位微调</span>
+                  <button className="chip" onClick={() => nudge(-1)}>-1 帧</button>
+                  <button className="chip" onClick={() => nudge(1)}>+1 帧</button>
+                  <span className="mono small">{(alignment.offset >= 0 ? "+" : "") + alignment.offset.toFixed(3)}s</span>
+                </div>
+                <div className="row-line">
+                  <div><div className="row-title">输出用的声音</div><div className="muted small">两个机位共用这一份音频</div></div>
+                  <Segmented value={audioFrom} onChange={(v) => { setAudioFrom(v); setAb(null); setTrimInfo(null); }} options={[["main", MAIN], ["aux", AUX]]} />
+                </div>
+              </>
+            )}
+          </div>
+
+          {info && (
+            <div className="card panel">
+              <div className="panel-head"><h3>智能掐头去尾</h3></div>
+              <p className="muted small">离线语音识别：开头找“同学们好”“上课”或拍手、打板声；结尾切在“下课”“老师再见”等结束语之后、嘈杂声之前。</p>
+              <button className="btn ghost small" onClick={runAutoTrim} disabled={trimBusy || syncBusy || (dual && !sync)}>
+                {trimBusy ? <><span className="spinner tiny" />正在识别语音… {Math.round(analyzePct * 100)}%</> : dual && !sync ? "请先自动同步" : "自动识别开头和结尾"}
+              </button>
+              {trimError && <div className="note bad mono">{trimError}</div>}
+              {trimInfo && (
+                <div className="trim-result">
+                  <div><label>开始</label>{trimInfo.start ? <span><b className="mono">{timecode(trimInfo.start.time, fps)}</b> {trimInfo.start.reason}</span> : <span className="bad">没识别到开场，请人工设置入点</span>}</div>
+                  <div><label>结束</label>{trimInfo.end ? <span><b className="mono">{timecode(trimInfo.end.time, fps)}</b> {trimInfo.end.reason}</span> : <span className="bad">没识别到结束语，请人工设置出点</span>}</div>
+                  <div className="muted small">已自动设好入/出点，可以在时间线上继续微调。</div>
+                </div>
+              )}
+            </div>
+          )}
           <div className="card panel">
             <div className="panel-head"><h3>素材信息</h3>{info && <button className="link" onClick={pickFile}>更换</button>}</div>
             {info && v ? (
@@ -470,14 +772,14 @@ export default function App() {
             )}
           </div>
 
-          {info && info.audio.length > 0 && (
+          {audCam.info && audCam.info.audio.length > 0 && (
             <div className="card panel">
-              <div className="panel-head"><h3>音轨</h3><span className="muted small">选中的音轨会混合成一路立体声</span></div>
+              <div className="panel-head"><h3>音轨{dual ? ` · ${audioAux ? AUX : MAIN}` : ""}</h3><span className="muted small">选中的音轨会混合成一路立体声</span></div>
               <div className="tracks">
-                {info.audio.map((a, i) => {
-                  const on = streams.includes(a.index);
+                {audCam.info.audio.map((a, i) => {
+                  const on = audCam.streams.includes(a.index);
                   return (
-                    <button key={a.index} className={`track ${on ? "on" : ""}`} onClick={() => setStreams(on ? streams.filter((x) => x !== a.index) : [...streams, a.index].sort((x, y) => x - y))}>
+                    <button key={a.index} className={`track ${on ? "on" : ""}`} onClick={() => audCam.set(on ? audCam.streams.filter((x) => x !== a.index) : [...audCam.streams, a.index].sort((x, y) => x - y))}>
                       <span className="box">{on && Icon.check}</span>
                       <span className="t-name">音轨 {i + 1}{a.title ? ` · ${a.title}` : ""}</span>
                       <span className="t-meta">{a.channels === 1 ? "单声道" : a.channels === 2 ? "立体声" : `${a.channels} 声道`} · {(a.sampleRate / 1000).toFixed(0)}kHz · {a.codec.replace("pcm_", "PCM ").toUpperCase()}</span>
@@ -496,7 +798,7 @@ export default function App() {
             <p className="muted small">DeepFilterNet 深度学习降噪，去除空调、风扇、电流声等环境噪音，保留讲课人声。</p>
             <Segmented value={level} onChange={setLevel} disabled={!denoiseOn} options={[["light", "轻柔"], ["standard", "标准"], ["strong", "强力"]]} />
             <div className="ab-row">
-              <button className="btn ghost small" disabled={!info || !denoiseOn || abBusy || streams.length === 0} onClick={runAb}>
+              <button className="btn ghost small" disabled={!info || !denoiseOn || abBusy || audCam.streams.length === 0} onClick={runAb}>
                 {abBusy ? <><span className="spinner tiny" />处理中…</> : "试听对比（当前位置 12 秒）"}
               </button>
               {ab && (
@@ -521,6 +823,13 @@ export default function App() {
 
           <div className="card panel output">
             <div className="panel-head"><h3>输出</h3></div>
+            {dual && (
+              <div className="cam-outs">
+                <button className={`cam-out main ${wantMain ? "on" : ""}`} onClick={() => setWantMain(!wantMain)}><span className="box">{wantMain && Icon.check}</span>{MAIN}</button>
+                <button className={`cam-out aux ${wantAux ? "on" : ""}`} onClick={() => setWantAux(!wantAux)}><span className="box">{wantAux && Icon.check}</span>{AUX}</button>
+                <span className="muted small">同样时长、同一份音频</span>
+              </div>
+            )}
             <div className={`out-option ${want720 ? "on" : ""}`}>
               <div className="out-top">
                 <div>
@@ -570,7 +879,7 @@ export default function App() {
 
           <button className="btn primary big" disabled={!canExport || (plan !== null && !plan.fits && want720)} onClick={startExport}>
             开始压制
-            <span>{want720 && want1080 ? "720P + 1080P" : want1080 ? "1080P" : "720P 比赛版"}{trimmed > 0 ? ` · ${clock(trimmed)}` : ""}</span>
+            <span>{dual ? `${[wantMain && "主机位", wantAux && "辅机位"].filter(Boolean).join(" + ")} · ` : ""}{want720 && want1080 ? "720P + 1080P" : want1080 ? "1080P" : "720P 比赛版"}{trimmed > 0 ? ` · ${clock(trimmed)}` : ""}</span>
           </button>
         </aside>
       </main>
@@ -624,7 +933,7 @@ export default function App() {
                     <div key={o.path} className={`result-card ${o.report.pass ? "good" : "bad"}`}>
                       <div className="rc-head">
                         <div>
-                          <div className="row-title">{o.profile === "p720" ? "720P 比赛版" : "1080P 清晰版"}</div>
+                          <div className="row-title">{o.camera ? `${o.camera} · ` : ""}{o.profile === "p720" ? "720P 比赛版" : "1080P 清晰版"}</div>
                           <div className="muted small mono" title={o.path}>{o.path.split(/[\\/]/).pop()}</div>
                         </div>
                         <div className="rc-size"><b>{mb(o.size)}</b><span>{o.videoKbps} kbps{o.attempts > 1 ? ` · 自动重压 ${o.attempts - 1} 次` : ""}</span></div>

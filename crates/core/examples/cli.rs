@@ -1,7 +1,7 @@
 //! Headless driver for the core pipeline, used for testing.
 //! cargo run -p dmvfx-core --example cli -- export <file> [--start s] [--end s] [--denoise light|standard|strong] [--loudnorm] [--1080] [--fast] [--out dir] [--max720 kbps]
 //! cargo run -p dmvfx-core --example cli -- probe|check720|proxy|wave|ab <file>
-use dmvfx_core::{audio::DenoiseLevel, check, export, preview, probe, spec::Profile, Cancel};
+use dmvfx_core::{audio::DenoiseLevel, autotrim, sync, check, export, preview, probe, spec::Profile, Cancel};
 use std::path::PathBuf;
 
 fn main() -> anyhow::Result<()> {
@@ -41,6 +41,17 @@ fn main() -> anyhow::Result<()> {
                 quality: if flag("--fast") { export::Quality::Fast } else { export::Quality::Standard },
                 hwaccel: false,
                 write_report: true,
+                aux: opt("--aux").map(|f| {
+                    let ai = probe::probe(&PathBuf::from(&f)).unwrap();
+                    export::AuxCamera {
+                        input: f.into(),
+                        audio_streams: ai.audio.iter().take(1).map(|x| x.index).collect(),
+                        alignment: sync::Alignment { offset: opt("--offset").map(|x| x.parse().unwrap()).unwrap_or(0.0), speed: opt("--speed").map(|x| x.parse().unwrap()).unwrap_or(1.0) },
+                    }
+                }),
+                audio_from_aux: flag("--aux-audio"),
+                want_main: !flag("--no-main"),
+                want_aux: opt("--aux").is_some(),
             };
             let last = std::cell::RefCell::new(String::new());
             let r = export::run(&job, &c, &|p| {
@@ -56,6 +67,19 @@ fn main() -> anyhow::Result<()> {
                 println!("{} kbps={} attempts={}\n{}", o.path, o.video_kbps, o.attempts, o.report.to_text());
             }
             println!("elapsed {:.1}s, pass={}", r.elapsed_secs, r.pass);
+        }
+        "sync" => {
+            let aux = probe::probe(&PathBuf::from(opt("--aux").unwrap()))?;
+            let aux_streams: Vec<usize> = aux.audio.iter().take(1).map(|x| x.index).collect();
+            let t = std::time::Instant::now();
+            let r = sync::analyze(&info, &streams, &aux, &aux_streams, &c, |_| {})?;
+            println!("{} ({:.1}s)", serde_json::to_string_pretty(&r)?, t.elapsed().as_secs_f64());
+        }
+        "autotrim" => {
+            let model = PathBuf::from(opt("--model").unwrap());
+            let t = std::time::Instant::now();
+            let r = autotrim::detect(&info, &streams, (0.0, info.duration), &model, &c, |_| {})?;
+            println!("{} ({:.1}s)", serde_json::to_string_pretty(&r)?, t.elapsed().as_secs_f64());
         }
         _ => anyhow::bail!("unknown command"),
     }
