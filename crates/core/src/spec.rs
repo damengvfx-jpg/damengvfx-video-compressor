@@ -7,6 +7,12 @@ pub const LIMIT_720_BYTES: u64 = 300_000_000;
 pub const TARGET_720_BYTES: u64 = 260_000_000;
 pub const AUDIO_KBPS: u32 = 128;
 pub const AUDIO_RATE: u32 = 48_000;
+
+/// Reads as exactly 128kbps whether a tool rounds or truncates to whole kbps.
+pub fn audio_bitrate_ok(bps: u64) -> bool {
+    let t = AUDIO_KBPS as u64 * 1000;
+    (t..t + 450).contains(&bps)
+}
 pub const FPS: u32 = 25;
 pub const MAX_720_VIDEO_KBPS: u32 = 3000;
 pub const MIN_720_VIDEO_KBPS: u32 = 500;

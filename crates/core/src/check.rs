@@ -115,7 +115,7 @@ pub fn check(path: &Path, profile: Profile, expected_duration: f64, cancel: &Can
         item(&mut items, "音频编码", "AAC", format!("{} {}", a.codec.to_uppercase(), a.profile), a.codec == "aac");
         item(&mut items, "采样率", "48kHz", format!("{:.1}kHz", a.sample_rate as f64 / 1000.0), a.sample_rate == spec::AUDIO_RATE);
         let br = a.bit_rate.unwrap_or(0);
-        item(&mut items, "音频码率", "128kbps", format!("{:.0}kbps", br as f64 / 1000.0), (120_000..=136_000).contains(&br));
+        item(&mut items, "音频码率", "128kbps", format!("{:.0}kbps", br as f64 / 1000.0), spec::audio_bitrate_ok(br));
         item(&mut items, "声道", "立体声", format!("{} 声道", a.channels), a.channels == 2);
     }
 

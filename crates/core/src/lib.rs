@@ -1,3 +1,4 @@
+pub mod aacpad;
 pub mod audio;
 pub mod autotrim;
 pub mod check;

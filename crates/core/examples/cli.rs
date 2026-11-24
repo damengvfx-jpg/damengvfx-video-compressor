@@ -15,6 +15,12 @@ fn main() -> anyhow::Result<()> {
     let streams: Vec<usize> = opt("--streams").map(|s| s.split(',').map(|x| x.parse().unwrap()).collect()).unwrap_or_else(|| all.iter().take(1).cloned().collect());
     let c = Cancel::new();
     match cmd {
+        "pad" => {
+            let d = std::fs::read(&file)?;
+            let p = dmvfx_core::aacpad::pad_adts(&d, 128200.0 / 8.0 * 1024.0 / 48000.0)?;
+            std::fs::write(file.with_extension("pad.aac"), &p.data)?;
+            println!("frames {} raw {} padded {}", p.frames, p.raw_bytes, p.data.len());
+        }
         "probe" => println!("{}", serde_json::to_string_pretty(&info)?),
         "check720" => println!("{}", check::check(&file, Profile::P720, info.duration, &c, |_| {})?.to_text()),
         "proxy" => println!("{:?}", preview::proxy(&info, &streams, false, &c, |f| eprint!("\rproxy {:.0}%", f * 100.0))?),

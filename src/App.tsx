@@ -13,7 +13,7 @@ import { LogoMark } from "./components/Logo";
 import { Timeline, type Lane, type Marker } from "./components/Timeline";
 import wechatQr from "./assets/wechat.jpg";
 
-const APP_VERSION = "0.3.0";
+const APP_VERSION = "0.3.1";
 
 function camMeta(i: MediaInfo) {
   const v = i.video;

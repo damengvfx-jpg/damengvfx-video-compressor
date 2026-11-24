@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use crate::aacpad;
 use crate::audio::{self, DenoiseLevel};
 use crate::check::{self, CheckReport};
 use crate::probe::{self, AudioInfo, MediaInfo};
@@ -309,13 +310,54 @@ pub(crate) fn build_master(job: &ExportJob, src: &Src, work: &Path, dur: f64, tr
         af.push(audio::loudnorm_filter(&m));
     }
     af.push(format!("aresample=48000,apad=whole_dur={dur:.6},atrim=0:{dur:.6}"));
-    let master = work.join("master.m4a");
+    let mixed = work.join("audio_master.wav");
     let args = vec![
-        s("-i"), cur.to_string_lossy().into(), s("-af"), af.join(","), s("-c:a"), s("aac"), s("-b:a"), format!("{}k", spec::AUDIO_KBPS),
-        s("-ar"), s(spec::AUDIO_RATE), s("-ac"), s("2"), master.to_string_lossy().into(),
+        s("-i"), cur.to_string_lossy().into(), s("-af"), af.join(","), s("-c:a"), s("pcm_f32le"),
+        s("-ar"), s(spec::AUDIO_RATE), s("-ac"), s("2"), mixed.to_string_lossy().into(),
     ];
-    runner::ffmpeg(&args, dur, cancel, |f| master_stage(0.4 + 0.6 * f))?;
+    runner::ffmpeg(&args, dur, cancel, |f| master_stage(0.4 + 0.3 * f))?;
+    let master = work.join("master.m4a");
+    encode_exact_aac(&mixed, &master, dur, cancel, |f| master_stage(0.7 + 0.3 * f))?;
     Ok(master)
+}
+
+/// The native AAC encoder is ABR and lands under target on quiet material
+/// (e.g. 127.4k, or far lower on near-silence). Encode, then pad with AAC fill
+/// elements so the measured bitrate reads exactly 128kbps; decoded audio is unchanged.
+fn encode_exact_aac(wav: &Path, out: &Path, dur: f64, cancel: &Cancel, mut progress: impl FnMut(f64)) -> Result<()> {
+    let target = spec::AUDIO_KBPS as f64 * 1000.0;
+    let per_frame = |bps: f64| bps / 8.0 * 1024.0 / spec::AUDIO_RATE as f64;
+    let adts = out.with_extension("aac");
+    let mut rate = target;
+    let mut data = Vec::new();
+    for i in 0..4 {
+        let args = vec![
+            s("-i"), wav.to_string_lossy().into(), s("-c:a"), s("aac"), s("-b:a"), format!("{}", rate.round() as u64),
+            s("-ar"), s(spec::AUDIO_RATE), s("-ac"), s("2"), s("-f"), s("adts"), adts.to_string_lossy().into(),
+        ];
+        runner::ffmpeg(&args, dur, cancel, |f| progress(0.8 * (i as f64 + f) / 4.0))?;
+        data = std::fs::read(&adts)?;
+        let (bytes, frames) = aacpad::measure(&data)?;
+        let actual = bytes as f64 / (frames.max(1) as f64 * per_frame(1.0));
+        if actual <= target {
+            break;
+        }
+        rate *= target / actual * 0.99;
+    }
+    let padded_aac = out.with_file_name("audio_padded.aac");
+    let mut aim = target + 200.0;
+    for _ in 0..4 {
+        std::fs::write(&padded_aac, aacpad::pad_adts(&data, per_frame(aim))?.data)?;
+        let args = vec![s("-i"), padded_aac.to_string_lossy().into(), s("-c:a"), s("copy"), out.to_string_lossy().into()];
+        runner::ffmpeg(&args, dur, cancel, |_| {})?;
+        let br = probe::probe(out)?.audio.first().and_then(|a| a.bit_rate).unwrap_or(0);
+        if spec::audio_bitrate_ok(br) || br == 0 {
+            break;
+        }
+        aim *= (target + 200.0) / br as f64;
+    }
+    progress(1.0);
+    Ok(())
 }
 
 pub fn work_dir() -> PathBuf {
