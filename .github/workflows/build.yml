@@ -5,6 +5,9 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     strategy:
@@ -13,14 +16,17 @@ jobs:
         include:
           - target: aarch64-apple-darwin
             label: Mac-Apple芯片
+            asset: AppleSilicon.dmg
             os: macos-15
             bundle: dmg
           - target: x86_64-apple-darwin
             label: Mac-Intel芯片
+            asset: Intel.dmg
             os: macos-15
             bundle: dmg
           - target: x86_64-pc-windows-msvc
             label: Windows-64位
+            asset: Windows-x64-setup.exe
             os: windows-2022
             bundle: nsis
     runs-on: ${{ matrix.os }}
@@ -39,7 +45,18 @@ jobs:
       - run: npm ci
       - run: node scripts/fetch-binaries.mjs ${{ matrix.target }}
       - run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }}
+      - name: 上传到 Release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          f=$(ls target/${{ matrix.target }}/release/bundle/${{ matrix.bundle }}/*.${{ matrix.bundle == 'dmg' && 'dmg' || 'exe' }} | head -1)
+          cp "$f" "EasyPress-${GITHUB_REF_NAME}-${{ matrix.asset }}"
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --prerelease --title "一键快压 EasyPress $GITHUB_REF_NAME" --notes "" || true
+          gh release upload "$GITHUB_REF_NAME" "EasyPress-${GITHUB_REF_NAME}-${{ matrix.asset }}" --clobber
       - uses: actions/upload-artifact@v5
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           name: EasyPress-${{ matrix.label }}
           path: target/${{ matrix.target }}/release/bundle/${{ matrix.bundle }}/*.${{ matrix.bundle == 'dmg' && 'dmg' || 'exe' }}
