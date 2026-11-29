@@ -189,8 +189,8 @@ async fn get_waveform(path: String, audio_streams: Vec<usize>) -> CmdResult<Vec<
 }
 
 #[tauri::command]
-fn plan_export(duration: f64, max_kbps_720: u32, kbps_1080: u32) -> Plan {
-    export::plan(duration, max_kbps_720, kbps_1080)
+fn plan_export(duration: f64, max_kbps_720: u32, kbps_1080: u32, limit_mb: Option<u32>, audio_kbps: Option<u32>) -> Plan {
+    export::plan(duration, max_kbps_720, kbps_1080, limit_mb, audio_kbps.unwrap_or(128))
 }
 
 #[tauri::command]
@@ -229,13 +229,13 @@ async fn sync_cameras(app: tauri::AppHandle, state: State<'_, AppState>, main_pa
 }
 
 #[tauri::command]
-async fn auto_trim(app: tauri::AppHandle, state: State<'_, AppState>, path: String, audio_streams: Vec<usize>, start: f64, end: f64) -> CmdResult<AutoTrim> {
+async fn auto_trim(app: tauri::AppHandle, state: State<'_, AppState>, path: String, audio_streams: Vec<usize>, start: f64, end: f64, start_words: Option<Vec<String>>, end_words: Option<Vec<String>>) -> CmdResult<AutoTrim> {
     let cancel = state.analyze.clone();
     cancel.reset();
     blocking(move || {
         let info = probe::probe(&PathBuf::from(&path))?;
         let model = tools::model().ok_or_else(|| anyhow::anyhow!("安装包里缺少语音识别模型"))?;
-        autotrim::detect(&info, &audio_streams, (start, end), &model, &cancel, |f| {
+        autotrim::detect(&info, &audio_streams, (start, end), (&start_words.unwrap_or_default(), &end_words.unwrap_or_default()), &model, &cancel, |f| {
             let _ = app.emit("analyze-progress", f);
         })
     })

@@ -7,9 +7,9 @@ use crate::runner::{self, Cancel};
 use crate::sync::pcm;
 use crate::tools;
 
-pub const START_WORDS: &[&str] = &["同学们好", "同学们上午好", "同学们下午好", "同学们早上好", "各位同学好", "大家好", "上课"];
-pub const END_WORDS: &[&str] = &["老师再见", "同学们再见", "下课", "本节课到此结束", "本节课就到这里", "这节课就到这里", "今天的课就到这里", "谢谢大家"];
-const PROMPT: &str = "以下是普通话的课堂录音。同学们好，上课。本节课就到这里，下课。老师再见。";
+pub const START_WORDS: &[&str] = &["大家好", "各位好", "现在开始", "我们开始"];
+pub const END_WORDS: &[&str] = &["谢谢大家", "谢谢观看", "到此结束", "就到这里", "再见"];
+const PROMPT: &str = "以下是普通话录音。大家好，现在开始。今天就到这里，谢谢大家，再见。";
 const RATE: u32 = 16000;
 const WINDOW: f64 = 240.0;
 const FRAME: usize = 160; // 10 ms
@@ -175,8 +175,13 @@ fn analyse_window(info: &MediaInfo, streams: &[usize], model: &Path, start: f64,
 /// Suggests in/out points inside `range` (seconds of `info`) by recognising
 /// the opening greeting / clap and the closing phrase. The out point lands
 /// in the gap right after the closing phrase so the following noise is cut.
-pub fn detect(info: &MediaInfo, streams: &[usize], range: (f64, f64), model: &Path, cancel: &Cancel, mut on_progress: impl FnMut(f64)) -> Result<AutoTrim> {
+pub fn detect(info: &MediaInfo, streams: &[usize], range: (f64, f64), words: (&[String], &[String]), model: &Path, cancel: &Cancel, mut on_progress: impl FnMut(f64)) -> Result<AutoTrim> {
     let (r0, r1) = range;
+    let clean = |list: &[String], def: &[&str]| -> Vec<String> {
+        let v: Vec<String> = list.iter().map(|w| normalize(w)).filter(|w| !w.is_empty()).collect();
+        if v.is_empty() { def.iter().map(|w| w.to_string()).collect() } else { v }
+    };
+    let (start_words, end_words) = (clean(words.0, START_WORDS), clean(words.1, END_WORDS));
     ensure!(r1 - r0 > 5.0, "有效范围太短");
     if !model.is_file() {
         bail!("找不到语音识别模型：{}", model.display());
@@ -195,7 +200,7 @@ pub fn detect(info: &MediaInfo, streams: &[usize], range: (f64, f64), model: &Pa
 
         let mut start = None;
         'outer: for p in &head.phrases {
-            for w in START_WORDS {
+            for w in &start_words {
                 if let Some((a, _)) = find_word(p, w) {
                     let a = speech_onset(&head.env, p.start.max(a - 2.0), p.end.max(a + 1.5)).unwrap_or(a);
                     let clap = claps.iter().map(|c| c - head.offset).filter(|&c| c < a).last();
@@ -214,7 +219,7 @@ pub fn detect(info: &MediaInfo, streams: &[usize], range: (f64, f64), model: &Pa
 
         let mut end: Option<(f64, Mark)> = None;
         for p in &tail.phrases {
-            for w in END_WORDS {
+            for w in &end_words {
                 if let Some((_, b)) = find_word(p, w) {
                     if end.as_ref().map_or(true, |(t, _)| b > *t) {
                         let cut = quietest(&tail.env, b - 0.1, (b + 0.6).min(p.end + 0.4)).unwrap_or(b + 0.2);
@@ -243,9 +248,9 @@ mod tests {
 
     #[test]
     fn word_timing_and_normalisation() {
-        let p = Phrase { text: "好，本節課就到這裡，下課。".into(), start: 10.0, end: 13.0 };
-        assert!(find_word(&p, "本节课就到这里").is_some());
-        let (_, b) = find_word(&p, "下课").unwrap();
+        let p = Phrase { text: "好，今天就到這裡，謝謝大家。".into(), start: 10.0, end: 13.0 };
+        assert!(find_word(&p, "就到这里").is_some());
+        let (_, b) = find_word(&p, "谢谢大家").unwrap();
         assert!((b - 13.0).abs() < 1e-9);
     }
 }

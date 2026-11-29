@@ -22,7 +22,7 @@ fn main() -> anyhow::Result<()> {
             println!("frames {} raw {} padded {}", p.frames, p.raw_bytes, p.data.len());
         }
         "probe" => println!("{}", serde_json::to_string_pretty(&info)?),
-        "check720" => println!("{}", check::check(&file, Profile::P720, info.duration, &c, |_| {})?.to_text()),
+        "check720" => println!("{}", check::check(&file, &check::CheckSpec { profile: Profile::P720, portrait: false, rate: dmvfx_core::spec::Rate::whole(25), audio_kbps: 128, limit_bytes: Some(300_000_000) }, info.duration, &c, |_| {})?.to_text()),
         "proxy" => println!("{:?}", preview::proxy(&info, &streams, false, &c, |f| eprint!("\rproxy {:.0}%", f * 100.0))?),
         "wave" => {
             let w = preview::waveform(&info, &streams, 50, &c)?;
@@ -58,6 +58,9 @@ fn main() -> anyhow::Result<()> {
                 audio_from_aux: flag("--aux-audio"),
                 want_main: !flag("--no-main"),
                 want_aux: opt("--aux").is_some(),
+                size_limit_mb: if flag("--nolimit") { None } else { Some(opt("--limit").map(|x| x.parse().unwrap()).unwrap_or(300)) },
+                fps: opt("--fps").map(|x| x.parse().unwrap()),
+                audio_kbps: opt("--akbps").map(|x| x.parse().unwrap()).unwrap_or(128),
             };
             let last = std::cell::RefCell::new(String::new());
             let r = export::run(&job, &c, &|p| {
@@ -99,7 +102,7 @@ fn main() -> anyhow::Result<()> {
         "autotrim" => {
             let model = PathBuf::from(opt("--model").unwrap());
             let t = std::time::Instant::now();
-            let r = autotrim::detect(&info, &streams, (0.0, info.duration), &model, &c, |_| {})?;
+            let r = autotrim::detect(&info, &streams, (0.0, info.duration), (&[], &[]), &model, &c, |_| {})?;
             println!("{} ({:.1}s)", serde_json::to_string_pretty(&r)?, t.elapsed().as_secs_f64());
         }
         _ => anyhow::bail!("unknown command"),

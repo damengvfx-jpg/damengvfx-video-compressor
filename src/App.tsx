@@ -21,9 +21,11 @@ function camMeta(i: MediaInfo) {
   const res = v ? (v.height >= 2000 ? "4K" : `${v.height}P`) : "";
   const bits = v ? (v.pixFmt.includes("10") ? "10bit" : "8bit") : "";
   const gb = i.size >= 1e9 ? `${(i.size / 1e9).toFixed(2)} GB` : `${(i.size / 1e6).toFixed(0)} MB`;
-  const fps = v && Math.abs(v.fps - 25) > 0.01 ? ` · ${v.fps.toFixed(v.fps % 1 ? 2 : 0)}fps（将转为 25fps）` : "";
-  return [ext, res, bits, gb].filter(Boolean).join(" · ") + fps;
+  const fps = v ? `${v.fps.toFixed(v.fps % 1 ? 2 : 0)}fps` : "";
+  return [ext, res, fps, bits, gb].filter(Boolean).join(" · ");
 }
+
+const words = (s: string) => s.split(/[,，、;；\s]+/).map((w) => w.trim()).filter(Boolean);
 
 const VIDEO_EXT = ["mp4", "mov", "mxf", "m4v", "mts", "m2ts", "avi", "mkv"];
 const PEAKS_PER_SEC = 50;
@@ -145,6 +147,12 @@ export default function App() {
   const [want720, setWant720] = usePersisted("want720", true);
   const [want1080, setWant1080] = usePersisted("want1080", false);
   const [kbps1080, setKbps1080] = usePersisted("kbps1080", 3500);
+  const [limitMb, setLimitMb] = usePersisted<number | null>("limitMb", 300);
+  const [fpsOut, setFpsOut] = usePersisted<string>("fpsOut", "source");
+  const [audioKbps, setAudioKbps] = usePersisted<string>("audioKbps", "128");
+  const [startWords, setStartWords] = usePersisted("startWords", "");
+  const [endWords, setEndWords] = usePersisted("endWords", "");
+  const [wordsOpen, setWordsOpen] = useState(false);
   const [quality, setQuality] = usePersisted<Quality>("quality", "standard");
   const [outDir, setOutDir] = useState("");
   const [baseName, setBaseName] = useState("");
@@ -371,8 +379,8 @@ export default function App() {
 
   useEffect(() => {
     if (trimmed <= 0) return setPlan(null);
-    api.plan(trimmed, 3000, kbps1080).then(setPlan).catch(() => {});
-  }, [trimmed, kbps1080]);
+    api.plan(trimmed, 3000, kbps1080, limitMb, Number(audioKbps)).then(setPlan).catch(() => {});
+  }, [trimmed, kbps1080, limitMb, audioKbps]);
 
   // smooth playhead while playing
   useEffect(() => {
@@ -500,7 +508,7 @@ export default function App() {
       const r = await api.exportVideo({
         input: info.path, start: inPoint, end: outPoint, audioStreams: streams,
         denoise: denoiseOn ? level : null, loudnorm, outDir, baseName: baseName.trim() || stem(info.path),
-        want720, want1080, kbps1080, maxKbps720: 3000, quality, hwaccel: true, writeReport: true,
+        want720, want1080, kbps1080, maxKbps720: 3000, sizeLimitMb: limitMb, fps: fpsOut === "source" ? null : Number(fpsOut), audioKbps: Number(audioKbps), quality, hwaccel: true, writeReport: true,
         aux: dual && aux ? { input: aux.info.path, audioStreams: aux.streams, alignment } : null,
         audioFromAux: audioAux, wantMain: !dual || wantMain, wantAux: dual && wantAux,
       });
@@ -550,8 +558,8 @@ export default function App() {
     const [a, b] = valid ?? [0, duration];
     try {
       const r = audioAux && aux
-        ? await api.autoTrim(aux.info.path, aux.streams, toAux(a), toAux(b))
-        : await api.autoTrim(info.path, streams, a, b);
+        ? await api.autoTrim(aux.info.path, aux.streams, toAux(a), toAux(b), words(startWords), words(endWords))
+        : await api.autoTrim(info.path, streams, a, b, words(startWords), words(endWords));
       const conv = (t: number) => Math.min(b, Math.max(a, snap(audioAux ? fromAux(t) : t)));
       const mapped: AutoTrim = {
         start: r.start && { ...r.start, time: conv(r.start.time) },
@@ -593,7 +601,9 @@ export default function App() {
   if (trimInfo?.start) markers.push({ t: trimInfo.start.time, label: "开始" });
   if (trimInfo?.end) markers.push({ t: trimInfo.end.time, label: "结束" });
   const offsetText = (o: number) => `${AUX}比${MAIN}${o >= 0 ? "早" : "晚"}开机 ${Math.abs(o).toFixed(3)} 秒`;
-  const sizePct = plan ? Math.min(100, (plan.estBytes720 / plan.limitBytes720) * 100) : 0;
+  const sizePct = plan?.limitBytes720 ? Math.min(100, (plan.estBytes720 / plan.limitBytes720) * 100) : 0;
+  const portrait = !!info?.video && (Math.abs(info.video.rotation) % 180 === 90 ? info.video.width > info.video.height : info.video.height > info.video.width);
+  const fpsLabel = fpsOut === "source" ? (info?.video ? `${info.video.fps.toFixed(info.video.fps % 1 ? 2 : 0)}fps` : "跟随源") : `${fpsOut}fps`;
 
 
   const eta = useMemo(() => {
@@ -609,7 +619,7 @@ export default function App() {
         <div className="brand" data-tauri-drag-region style={{ paddingLeft: isMac ? 78 : 18 }}>
           <LogoMark size={30} />
           <div className="brand-text" data-tauri-drag-region>
-            <span className="studio">Dameng VFX</span>
+            <span className="studio">一键快压</span><span className="studio-en">EasyPress</span>
           </div>
         </div>
         <div className="title-right" data-tauri-drag-region>
@@ -632,10 +642,10 @@ export default function App() {
                   <button className="drop-slot aux" data-slot="aux" onClick={pickAux}>
                     <div className="drop-ring aux">{aux ? Icon.check : Icon.film}</div>
                     <div className="drop-title">{AUX}</div>
-                    <div className="drop-sub">{aux ? aux.info.fileName : "双机位时拖入辅机位文件（可选）"}</div>
+                    <div className="drop-sub">{aux ? aux.info.fileName : "可选，单机位可不导入"}</div>
                   </button>
                 </div>
-                <div className="drop-sub">支持 FX3 / FX6 的 MP4、MXF</div>
+                <div className="drop-sub">支持 MP4、MOV、MXF 等常见格式</div>
               </div>
             )}
             {loading && !src && (
@@ -721,7 +731,7 @@ export default function App() {
 
         <aside className="side">
           <div className="card panel cams">
-            <div className="panel-head"><h3>双机位</h3>{dual && <button className="link" onClick={swapCams}>互换机位</button>}</div>
+            <div className="panel-head"><h3>机位</h3>{dual && <button className="link" onClick={swapCams}>互换机位</button>}</div>
             <button className={`cam-slot main ${info ? "filled" : ""}`} data-slot="main" onClick={pickFile}>
               <span className="cam-tag main">{MAIN}</span>
               <span className="cam-file">{info ? info.fileName : "拖入或点击导入"}{info && <small>{camMeta(info)}</small>}</span>
@@ -766,7 +776,13 @@ export default function App() {
               <button className="btn ghost small" onClick={runAutoTrim} disabled={trimBusy || syncBusy || (dual && !sync)}>
                 {trimBusy ? <><span className="spinner tiny" />正在识别语音… {Math.round(analyzePct * 100)}%</> : dual && !sync ? "请先自动同步" : "自动识别开头和结尾"}
               </button>
-              <div className="note warn small">结果仅供参考，请播放复核并人工微调</div>
+              <div className="note warn small">结果仅供参考，请播放复核并人工微调 <button className="link" onClick={() => setWordsOpen(!wordsOpen)}>{wordsOpen ? "收起关键词" : "设置关键词"}</button></div>
+              {wordsOpen && (
+                <>
+                  <div className="field"><label>开场语</label><input value={startWords} onChange={(e) => setStartWords(e.target.value)} placeholder="默认：大家好、各位好、现在开始" /></div>
+                  <div className="field"><label>结束语</label><input value={endWords} onChange={(e) => setEndWords(e.target.value)} placeholder="默认：谢谢大家、到此结束、再见" /></div>
+                </>
+              )}
               {trimError && <div className="note bad mono">{trimError}</div>}
               {trimInfo && (
                 <div className="trim-result">
@@ -835,23 +851,23 @@ export default function App() {
             <div className={`out-option ${want720 ? "on" : ""}`}>
               <div className="out-top">
                 <div>
-                  <div className="row-title">720P 比赛版 <span className="tag hot">默认</span></div>
-                  <div className="spec-chips"><span>MP4</span><span>H.264</span><span>1280×720</span><span>25fps</span><span>AAC 48kHz 128k</span><span>≤300MB</span></div>
+                  <div className="row-title">720P <span className="tag hot">默认</span></div>
+                  <div className="spec-chips"><span>MP4</span><span>H.264</span><span>{portrait ? "720×1280" : "1280×720"}</span><span>{fpsLabel}</span><span>AAC 48kHz {audioKbps}k</span>{limitMb && <span>≤{limitMb}MB</span>}</div>
                 </div>
                 <Toggle on={want720} onChange={setWant720} />
               </div>
               {plan && want720 && (
                 <div className="estimate">
-                  <div className="est-line"><span>视频码率 <b>{plan.kbps720} kbps</b></span><span>预计 <b>{mb(plan.estBytes720)}</b> / 300 MB</span></div>
-                  <div className="size-bar"><span style={{ width: `${sizePct}%` }} className={sizePct > 95 ? "bad" : ""} /><i style={{ left: `${(plan.targetBytes720 / plan.limitBytes720) * 100}%` }} /></div>
-                  {!plan.fits && <div className="note bad">成片太长，即使最低码率也会超过 300MB，请缩短时长。</div>}
+                  <div className="est-line"><span>视频码率 <b>{plan.kbps720} kbps</b></span><span>预计 <b>{mb(plan.estBytes720)}</b>{plan.limitBytes720 ? ` / ${limitMb} MB` : ""}</span></div>
+                  {plan.limitBytes720 && plan.targetBytes720 && <div className="size-bar"><span style={{ width: `${sizePct}%` }} className={sizePct > 95 ? "bad" : ""} /><i style={{ left: `${(plan.targetBytes720 / plan.limitBytes720) * 100}%` }} /></div>}
+                  {!plan.fits && <div className="note bad">成片太长，即使最低码率也会超过 {limitMb}MB，请缩短时长或调高大小上限。</div>}
                 </div>
               )}
             </div>
             <div className={`out-option ${want1080 ? "on" : ""}`}>
               <div className="out-top">
                 <div>
-                  <div className="row-title">1080P 清晰版</div>
+                  <div className="row-title">1080P</div>
                 </div>
                 <Toggle on={want1080} onChange={setWant1080} />
               </div>
@@ -863,6 +879,21 @@ export default function App() {
                   {plan && <span className="muted small">预计 {mb(plan.estBytes1080)}</span>}
                 </div>
               )}
+            </div>
+            <div className="row-line">
+              <div className="row-title">大小上限</div>
+              <select className="select" value={limitMb ?? 0} onChange={(e) => setLimitMb(Number(e.target.value) || null)}>
+                {[100, 200, 300, 500, 1000, 2000].map((n) => <option key={n} value={n}>{n >= 1000 ? `${n / 1000} GB` : `${n} MB`}</option>)}
+                <option value={0}>不限制</option>
+              </select>
+            </div>
+            <div className="row-line">
+              <div className="row-title">帧率</div>
+              <Segmented value={fpsOut} onChange={setFpsOut} options={[["source", "跟随源"], ["25", "25"], ["30", "30"], ["50", "50"]]} />
+            </div>
+            <div className="row-line">
+              <div className="row-title">音频码率</div>
+              <Segmented value={audioKbps} onChange={setAudioKbps} options={[["128", "128k"], ["192", "192k"]]} />
             </div>
             <div className="row-line">
               <div><div className="row-title">压制模式</div><div className="muted small">{quality === "standard" ? "两遍编码，同样大小画质最好" : "单遍编码，速度约快一倍"}</div></div>
@@ -887,13 +918,13 @@ export default function App() {
       {about && (
         <div className="modal-back" onClick={() => setAbout(false)}>
           <div className="modal card about" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head"><LogoMark size={30} /><h2>Dameng VFX</h2><span className="version">v{APP_VERSION}</span></div>
+            <div className="modal-head"><LogoMark size={30} /><h2>一键快压 <small>EasyPress</small></h2><span className="version">v{APP_VERSION}</span></div>
             <div className="about-body">
               <div className="about-text">
-                <p>专为教学能力比赛现场视频的同步压制而设计，是一键同步、压制、转码输出的快捷工具：导入主、辅机位后一键音画同步，人工掐头去尾，直接输出符合比赛要求的 720P 文件（可选 1080P 清晰版）。</p>
+                <p>一键完成同步、剪切、压制和转码的视频压缩工具。单机位直接导入即可压制；双机位导入后按音频波形一键音画同步，统一掐头去尾，输出时长、音频完全一致的 720P / 1080P MP4。适用于讲座、会议、访谈、演出、课程等各类拍摄。</p>
                 <ul>
-                  <li>两个机位输出时长逐帧一致、音频完全相同</li>
-                  <li>每次压制自动自检，720P 不超过 300MB</li>
+                  <li>单机位、双机位都能用；双机位输出时长逐帧一致、音频完全相同</li>
+                  <li>每次压制自动自检，720P 可设大小上限（默认 300MB）</li>
                   <li>自动识别开头结尾仅供参考，请人工复核</li>
                   <li>快捷键：空格 播放 · ←/→ 逐帧 · Shift+←/→ 1 秒 · J/L 5 秒 · I/O 入点/出点</li>
                 </ul>
@@ -956,7 +987,7 @@ export default function App() {
                     <div key={o.path} className={`result-card ${o.report.pass ? "good" : "bad"}`}>
                       <div className="rc-head">
                         <div>
-                          <div className="row-title">{o.camera ? `${o.camera} · ` : ""}{o.profile === "p720" ? "720P 比赛版" : "1080P 清晰版"}</div>
+                          <div className="row-title">{o.camera ? `${o.camera} · ` : ""}{o.profile === "p720" ? "720P" : "1080P"}</div>
                           <div className="muted small mono" title={o.path}>{o.path.split(/[\\/]/).pop()}</div>
                         </div>
                         <div className="rc-size"><b>{mb(o.size)}</b><span>{o.videoKbps} kbps{o.attempts > 1 ? ` · 自动重压 ${o.attempts - 1} 次` : ""}</span></div>

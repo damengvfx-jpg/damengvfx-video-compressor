@@ -685,7 +685,7 @@ dependencies = [
 
 [[package]]
 name = "damengvfx-video-compressor"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "dmvfx-core",
@@ -863,7 +863,7 @@ dependencies = [
 
 [[package]]
 name = "dmvfx-core"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "rustfft",

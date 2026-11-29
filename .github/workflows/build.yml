@@ -41,5 +41,5 @@ jobs:
       - run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }}
       - uses: actions/upload-artifact@v5
         with:
-          name: Dameng-VFX-${{ matrix.label }}
+          name: EasyPress-${{ matrix.label }}
           path: target/${{ matrix.target }}/release/bundle/${{ matrix.bundle }}/*.${{ matrix.bundle == 'dmg' && 'dmg' || 'exe' }}

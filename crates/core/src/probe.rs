@@ -23,6 +23,16 @@ pub struct VideoInfo {
     pub nb_frames: Option<u64>,
     pub duration: Option<f64>,
     pub color_transfer: String,
+    /// Display rotation in degrees (phone footage).
+    pub rotation: i32,
+}
+
+impl VideoInfo {
+    /// True when the frame is displayed taller than wide.
+    pub fn portrait(&self) -> bool {
+        let (w, h) = if self.rotation.rem_euclid(180) == 90 { (self.height, self.width) } else { (self.width, self.height) };
+        h > w
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -110,6 +120,7 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
                     nb_frames: num(&st, "nb_frames"),
                     duration: num(&st, "duration"),
                     color_transfer: s(&st, "color_transfer"),
+                    rotation: st.get("side_data_list").and_then(|l| l.as_array()).into_iter().flatten().find_map(|d| num::<f64>(d, "rotation")).or_else(|| num::<f64>(&stags, "rotate")).unwrap_or(0.0).round() as i32,
                 });
             }
             "audio" => audio.push(AudioInfo {

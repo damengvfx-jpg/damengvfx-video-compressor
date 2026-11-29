@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 export interface VideoInfo {
   index: number; codec: string; profile: string; width: number; height: number;
   fps: number; fpsText: string; avgFpsText: string; pixFmt: string; sar: string;
-  bitRate?: number; nbFrames?: number; duration?: number; colorTransfer: string;
+  bitRate?: number; nbFrames?: number; duration?: number; colorTransfer: string; rotation: number;
 }
 export interface AudioInfo {
   index: number; codec: string; profile: string; channels: number; layout: string;
@@ -16,7 +16,7 @@ export interface MediaInfo {
 }
 export interface Plan {
   duration: number; kbps720: number; estBytes720: number; kbps1080: number;
-  estBytes1080: number; limitBytes720: number; targetBytes720: number; fits: boolean;
+  estBytes1080: number; limitBytes720: number | null; targetBytes720: number | null; fits: boolean;
 }
 export type DenoiseLevel = "light" | "standard" | "strong";
 export type Quality = "standard" | "fast";
@@ -26,6 +26,7 @@ export interface ExportJob {
   want720: boolean; want1080: boolean; kbps1080: number; maxKbps720: number;
   quality: Quality; hwaccel: boolean; writeReport: boolean;
   aux?: AuxCamera | null; audioFromAux?: boolean; wantMain?: boolean; wantAux?: boolean;
+  sizeLimitMb?: number | null; fps?: number | null; audioKbps?: number;
 }
 export interface Alignment { offset: number; speed: number }
 export interface AuxCamera { input: string; audioStreams: number[]; alignment: Alignment }
@@ -51,7 +52,8 @@ export const api = {
   probe: (path: string) => invoke<MediaInfo>("probe_media", { path }),
   proxy: (path: string, audioStreams: number[], aux = false) => invoke<string>("make_proxy", { path, audioStreams, aux }),
   waveform: (path: string, audioStreams: number[]) => invoke<number[]>("get_waveform", { path, audioStreams }),
-  plan: (duration: number, maxKbps720: number, kbps1080: number) => invoke<Plan>("plan_export", { duration, maxKbps720, kbps1080 }),
+  plan: (duration: number, maxKbps720: number, kbps1080: number, limitMb: number | null, audioKbps: number) =>
+    invoke<Plan>("plan_export", { duration, maxKbps720, kbps1080, limitMb, audioKbps }),
   denoisePreview: (path: string, audioStreams: number[], start: number, duration: number, level: DenoiseLevel, loudnorm: boolean) =>
     invoke<DenoisePreview>("denoise_preview", { path, audioStreams, start, duration, level, loudnorm }),
   exportVideo: (job: ExportJob) => invoke<ExportResult>("start_export", { job }),
@@ -59,8 +61,8 @@ export const api = {
   toolStatus: () => invoke<ToolStatus[]>("tool_status"),
   syncCameras: (mainPath: string, mainStreams: number[], auxPath: string, auxStreams: number[]) =>
     invoke<SyncResult>("sync_cameras", { mainPath, mainStreams, auxPath, auxStreams }),
-  autoTrim: (path: string, audioStreams: number[], start: number, end: number) =>
-    invoke<AutoTrim>("auto_trim", { path, audioStreams, start, end }),
+  autoTrim: (path: string, audioStreams: number[], start: number, end: number, startWords: string[], endWords: string[]) =>
+    invoke<AutoTrim>("auto_trim", { path, audioStreams, start, end, startWords, endWords }),
   frame: (path: string, t: number) => invoke<string>("get_frame", { path, t }),
   liveStart: (mainPath: string, mainStreams: number[], aux: AuxCamera | null, audioFromAux: boolean, t: number) =>
     invoke<{ main: string; aux: string | null }>("live_start", { mainPath, mainStreams, aux, audioFromAux, t }),

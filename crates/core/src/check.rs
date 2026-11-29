@@ -6,7 +6,17 @@ use std::path::Path;
 
 use crate::probe::{self, parse_rate};
 use crate::runner::{self, Cancel};
-use crate::spec::{self, Profile};
+use crate::spec::{self, Profile, Rate};
+
+/// What an output is expected to be.
+#[derive(Debug, Clone, Copy)]
+pub struct CheckSpec {
+    pub profile: Profile,
+    pub portrait: bool,
+    pub rate: Rate,
+    pub audio_kbps: u32,
+    pub limit_bytes: Option<u64>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,7 +40,7 @@ pub struct CheckReport {
 impl CheckReport {
     pub fn to_text(&self) -> String {
         let mut s = format!(
-            "Dameng VFX · 自检报告\n文件：{}\n版本：{}\n结论：{}\n\n",
+            "一键快压 EasyPress · 自检报告\n文件：{}\n版本：{}\n结论：{}\n\n",
             self.path,
             self.profile.label(),
             if self.pass { "全部通过" } else { "未通过" }
@@ -80,9 +90,11 @@ fn top_level_boxes(path: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
-pub fn check(path: &Path, profile: Profile, expected_duration: f64, cancel: &Cancel, on_progress: impl FnMut(f64)) -> Result<CheckReport> {
+pub fn check(path: &Path, cs: &CheckSpec, expected_duration: f64, cancel: &Cancel, on_progress: impl FnMut(f64)) -> Result<CheckReport> {
     let info = probe::probe(path)?;
-    let (w, h) = profile.size();
+    let profile = cs.profile;
+    let (w, h) = profile.size(cs.portrait);
+    let fps = cs.rate.fps();
     let mut items = Vec::new();
 
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
@@ -97,13 +109,13 @@ pub fn check(path: &Path, profile: Profile, expected_duration: f64, cancel: &Can
             item(&mut items, "像素宽高比", "1:1", if v.sar.is_empty() { "1:1".into() } else { v.sar.clone() }, sar_ok);
             let r = parse_rate(&v.fps_text);
             let a = parse_rate(&v.avg_fps_text);
-            let fps_ok = (r - 25.0).abs() < 1e-6 && (a - 25.0).abs() < 0.01;
-            item(&mut items, "帧率", "25fps 恒定帧率", format!("{} / 平均 {}", v.fps_text, v.avg_fps_text), fps_ok);
+            let fps_ok = (r - fps).abs() < 1e-3 && (a - fps).abs() < 0.01;
+            item(&mut items, "帧率", format!("{} 恒定帧率", cs.rate.label()), format!("{} / 平均 {}", v.fps_text, v.avg_fps_text), fps_ok);
             item(&mut items, "像素格式", "yuv420p (8bit 4:2:0)", v.pix_fmt.clone(), v.pix_fmt == "yuv420p");
             let kbps = v.bit_rate.map(|b| format!("{} kbps", b / 1000)).unwrap_or("-".into());
-            item(&mut items, "视频码率", if profile == Profile::P720 { "按时长自动计算" } else { "按设置" }, kbps, true);
+            item(&mut items, "视频码率", if profile == Profile::P720 && cs.limit_bytes.is_some() { "按大小上限自动计算" } else { "按设置" }, kbps, true);
             if let (Some(n), Some(d)) = (v.nb_frames, v.duration) {
-                let exp = (d * spec::FPS as f64).round() as i64;
+                let exp = (d * fps).round() as i64;
                 item(&mut items, "帧数", format!("{} 帧", exp), format!("{} 帧", n), (n as i64 - exp).abs() <= 1);
             }
         }
@@ -115,7 +127,7 @@ pub fn check(path: &Path, profile: Profile, expected_duration: f64, cancel: &Can
         item(&mut items, "音频编码", "AAC", format!("{} {}", a.codec.to_uppercase(), a.profile), a.codec == "aac");
         item(&mut items, "采样率", "48kHz", format!("{:.1}kHz", a.sample_rate as f64 / 1000.0), a.sample_rate == spec::AUDIO_RATE);
         let br = a.bit_rate.unwrap_or(0);
-        item(&mut items, "音频码率", "128kbps", format!("{:.0}kbps", br as f64 / 1000.0), spec::audio_bitrate_ok(br));
+        item(&mut items, "音频码率", format!("{}kbps", cs.audio_kbps), format!("{:.0}kbps", br as f64 / 1000.0), spec::audio_bitrate_ok(br, cs.audio_kbps));
         item(&mut items, "声道", "立体声", format!("{} 声道", a.channels), a.channels == 2);
     }
 
@@ -126,8 +138,8 @@ pub fn check(path: &Path, profile: Profile, expected_duration: f64, cancel: &Can
     item(&mut items, "音画同步（时长差）", "≤ 1 帧 (40ms)", format!("{:.0}ms", diff * 1000.0), diff <= 0.045);
 
     let mb = info.size as f64 / 1_000_000.0;
-    if profile == Profile::P720 {
-        item(&mut items, "文件大小", format!("≤ {} MB", spec::LIMIT_720_BYTES / 1_000_000), format!("{:.1} MB", mb), info.size <= spec::LIMIT_720_BYTES);
+    if let (Profile::P720, Some(limit)) = (profile, cs.limit_bytes) {
+        item(&mut items, "文件大小", format!("≤ {} MB", limit / 1_000_000), format!("{:.1} MB", mb), info.size <= limit);
     } else {
         item(&mut items, "文件大小", "不限", format!("{:.1} MB", mb), true);
     }

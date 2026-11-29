@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Dameng VFX",
+  "productName": "EasyPress",
   "mainBinaryName": "damengvfx-video-compressor",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "identifier": "com.damengvfx.videocompressor",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -13,7 +13,7 @@
   "app": {
     "windows": [
       {
-        "title": "Dameng VFX",
+        "title": "一键快压 EasyPress",
         "width": 1480,
         "height": 920,
         "minWidth": 1200,
@@ -43,7 +43,7 @@
       "nsis"
     ],
     "category": "Video",
-    "shortDescription": "Dameng VFX",
+    "shortDescription": "一键快压 EasyPress",
     "copyright": "© 大萌工作室",
     "externalBin": [
       "binaries/ffmpeg",

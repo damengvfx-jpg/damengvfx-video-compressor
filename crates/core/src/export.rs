@@ -5,10 +5,10 @@ use std::time::Instant;
 
 use crate::aacpad;
 use crate::audio::{self, DenoiseLevel};
-use crate::check::{self, CheckReport};
+use crate::check::{self, CheckReport, CheckSpec};
 use crate::probe::{self, AudioInfo, MediaInfo};
 use crate::runner::{self, Cancel};
-use crate::spec::{self, Profile};
+use crate::spec::{self, Profile, Rate};
 use crate::sync::Alignment;
 use crate::tools;
 
@@ -50,6 +50,21 @@ pub struct ExportJob {
     pub want_main: bool,
     #[serde(default)]
     pub want_aux: bool,
+    /// Size limit for the 720P output in MB; `None` means no limit.
+    #[serde(default = "default_limit")]
+    pub size_limit_mb: Option<u32>,
+    /// Fixed output frame rate; `None` follows the main camera.
+    #[serde(default)]
+    pub fps: Option<u32>,
+    #[serde(default = "default_audio")]
+    pub audio_kbps: u32,
+}
+
+fn default_limit() -> Option<u32> {
+    Some(spec::DEFAULT_LIMIT_MB)
+}
+fn default_audio() -> u32 {
+    spec::AUDIO_KBPS
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -58,6 +73,12 @@ pub struct AuxCamera {
     pub input: PathBuf,
     pub audio_streams: Vec<usize>,
     pub alignment: Alignment,
+}
+
+/// Output frame rate and orientation shared by every output of a job.
+struct OutSpec {
+    rate: Rate,
+    portrait: bool,
 }
 
 pub const MAIN_LABEL: &str = "1-主机位";
@@ -121,23 +142,25 @@ pub struct Plan {
     pub est_bytes_720: u64,
     pub kbps_1080: u32,
     pub est_bytes_1080: u64,
-    pub limit_bytes_720: u64,
-    pub target_bytes_720: u64,
+    pub limit_bytes_720: Option<u64>,
+    pub target_bytes_720: Option<u64>,
     pub fits: bool,
 }
 
-pub fn plan(duration: f64, max_kbps_720: u32, kbps_1080: u32) -> Plan {
-    let k = spec::video_kbps_for_720(duration, spec::TARGET_720_BYTES, max_kbps_720);
-    let est = spec::estimate_bytes(duration, k);
+pub fn plan(duration: f64, max_kbps_720: u32, kbps_1080: u32, limit_mb: Option<u32>, audio_kbps: u32) -> Plan {
+    let limit = spec::limit_bytes(limit_mb);
+    let target = limit.map(spec::target_bytes);
+    let k = target.map_or(max_kbps_720, |t| spec::video_kbps_for_size(duration, t, max_kbps_720, audio_kbps));
+    let est = spec::estimate_bytes(duration, k, audio_kbps);
     Plan {
         duration,
         kbps_720: k,
         est_bytes_720: est,
         kbps_1080,
-        est_bytes_1080: spec::estimate_bytes(duration, kbps_1080),
-        limit_bytes_720: spec::LIMIT_720_BYTES,
-        target_bytes_720: spec::TARGET_720_BYTES,
-        fits: est <= spec::LIMIT_720_BYTES,
+        est_bytes_1080: spec::estimate_bytes(duration, kbps_1080, audio_kbps),
+        limit_bytes_720: limit,
+        target_bytes_720: target,
+        fits: limit.map_or(true, |l| est <= l),
     }
 }
 
@@ -188,23 +211,23 @@ fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     (2..).map(|i| dir.join(format!("{stem} ({i}).{ext}"))).find(|p| !p.exists()).unwrap()
 }
 
-fn video_chain(p: Profile) -> String {
-    let (w, h) = p.size();
+fn video_chain(p: Profile, portrait: bool) -> String {
+    let (w, h) = p.size(portrait);
     format!(
         "scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos:out_color_matrix=bt709:out_range=tv,\
          pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p"
     )
 }
 
-fn x264_args(p: Profile, kbps: u32, quality: Quality) -> Vec<String> {
+fn x264_args(p: Profile, kbps: u32, quality: Quality, rate: Rate) -> Vec<String> {
     let preset = match quality {
         Quality::Standard => "medium",
         Quality::Fast => "veryfast",
     };
     vec![
-        s("-c:v"), s("libx264"), s("-preset"), s(preset), s("-profile:v"), s("high"), s("-level:v"), s(p.level()),
+        s("-c:v"), s("libx264"), s("-preset"), s(preset), s("-profile:v"), s("high"), s("-level:v"), s(p.level(rate)),
         s("-b:v"), format!("{kbps}k"), s("-maxrate"), format!("{}k", kbps * 3 / 2), s("-bufsize"), format!("{}k", kbps * 2),
-        s("-g"), s(spec::FPS * 2), s("-keyint_min"), s(spec::FPS), s("-fps_mode"), s("cfr"), s("-r"), s(spec::FPS),
+        s("-g"), s(rate.round() * 2), s("-keyint_min"), s(rate.round()), s("-fps_mode"), s("cfr"), s("-r"), rate.text(),
         s("-pix_fmt"), s("yuv420p"), s("-color_primaries"), s("bt709"), s("-color_trc"), s("bt709"), s("-colorspace"), s("bt709"),
     ]
 }
@@ -216,9 +239,9 @@ struct Encode {
 }
 
 /// Encodes one or more profiles from a single decode of the source.
-fn encode(job: &ExportJob, src: &Src, master: &Path, work: &Path, encs: &[Encode], dur: f64, tracker: &Tracker, keys: (&'static str, &'static str), cancel: &Cancel) -> Result<()> {
+fn encode(job: &ExportJob, out: &OutSpec, src: &Src, master: &Path, work: &Path, encs: &[Encode], dur: f64, tracker: &Tracker, keys: (&'static str, &'static str), cancel: &Cancel) -> Result<()> {
     let v = src.info.video.as_ref().with_context(|| format!("{} 没有视频轨", src.info.file_name))?;
-    let frames = (dur * spec::FPS as f64).round() as u64;
+    let frames = (dur * out.rate.fps()).round() as u64;
     let mut input = tools::hwaccel_args(job.hwaccel);
     input.extend([s("-ss"), format!("{:.6}", src.start), s("-t"), format!("{:.6}", dur * src.speed + 0.2), s("-i"), src.path.to_string_lossy().into()]);
     let n = encs.len();
@@ -226,14 +249,14 @@ fn encode(job: &ExportJob, src: &Src, master: &Path, work: &Path, encs: &[Encode
     if src.needs_speed() {
         graph += &format!("setpts=(PTS-STARTPTS)/{:.9},", src.speed);
     }
-    graph += &format!("fps={}", spec::FPS);
+    graph += &format!("fps={}", out.rate.text());
     if n > 1 {
         graph += &format!(",split={n}{}", (0..n).map(|i| format!("[t{i}]")).collect::<String>());
         for (i, e) in encs.iter().enumerate() {
-            graph += &format!(";[t{i}]{}[v{i}]", video_chain(e.profile));
+            graph += &format!(";[t{i}]{}[v{i}]", video_chain(e.profile, out.portrait));
         }
     } else {
-        graph += &format!(",{}[v0]", video_chain(encs[0].profile));
+        graph += &format!(",{}[v0]", video_chain(encs[0].profile, out.portrait));
     }
     let passes: &[u8] = match job.quality {
         Quality::Standard => &[1, 2],
@@ -246,7 +269,7 @@ fn encode(job: &ExportJob, src: &Src, master: &Path, work: &Path, encs: &[Encode
         args.extend([s("-filter_complex"), graph.clone()]);
         for (i, e) in encs.iter().enumerate() {
             args.extend([s("-map"), format!("[v{i}]")]);
-            args.extend(x264_args(e.profile, e.kbps, job.quality));
+            args.extend(x264_args(e.profile, e.kbps, job.quality, out.rate));
             args.extend([s("-frames:v"), s(frames)]);
             if pass > 0 {
                 let log = work.join(format!("{}_pass", e.tmp.file_stem().unwrap().to_string_lossy()));
@@ -259,7 +282,7 @@ fn encode(job: &ExportJob, src: &Src, master: &Path, work: &Path, encs: &[Encode
                     s("-map"), s("1:a:0"), s("-c:a"), s("copy"),
                     s("-movflags"), s("+faststart"), s("-brand"), s("mp42"),
                     s("-metadata"), format!("title={}", job.base_name),
-                    s("-metadata"), s("comment=Dameng VFX · 大萌工作室"),
+                    s("-metadata"), s("comment=一键快压 EasyPress · 大萌工作室"),
                     s("-f"), s("mp4"), e.tmp.to_string_lossy().into(),
                 ]);
             }
@@ -317,15 +340,15 @@ pub(crate) fn build_master(job: &ExportJob, src: &Src, work: &Path, dur: f64, tr
     ];
     runner::ffmpeg(&args, dur, cancel, |f| master_stage(0.4 + 0.3 * f))?;
     let master = work.join("master.m4a");
-    encode_exact_aac(&mixed, &master, dur, cancel, |f| master_stage(0.7 + 0.3 * f))?;
+    encode_exact_aac(&mixed, &master, job.audio_kbps, dur, cancel, |f| master_stage(0.7 + 0.3 * f))?;
     Ok(master)
 }
 
 /// The native AAC encoder is ABR and lands under target on quiet material
 /// (e.g. 127.4k, or far lower on near-silence). Encode, then pad with AAC fill
 /// elements so the measured bitrate reads exactly 128kbps; decoded audio is unchanged.
-fn encode_exact_aac(wav: &Path, out: &Path, dur: f64, cancel: &Cancel, mut progress: impl FnMut(f64)) -> Result<()> {
-    let target = spec::AUDIO_KBPS as f64 * 1000.0;
+fn encode_exact_aac(wav: &Path, out: &Path, kbps: u32, dur: f64, cancel: &Cancel, mut progress: impl FnMut(f64)) -> Result<()> {
+    let target = kbps as f64 * 1000.0;
     let per_frame = |bps: f64| bps / 8.0 * 1024.0 / spec::AUDIO_RATE as f64;
     let adts = out.with_extension("aac");
     let mut rate = target;
@@ -351,7 +374,7 @@ fn encode_exact_aac(wav: &Path, out: &Path, dur: f64, cancel: &Cancel, mut progr
         let args = vec![s("-i"), padded_aac.to_string_lossy().into(), s("-c:a"), s("copy"), out.to_string_lossy().into()];
         runner::ffmpeg(&args, dur, cancel, |_| {})?;
         let br = probe::probe(out)?.audio.first().and_then(|a| a.bit_rate).unwrap_or(0);
-        if spec::audio_bitrate_ok(br) || br == 0 {
+        if spec::audio_bitrate_ok(br, kbps) || br == 0 {
             break;
         }
         aim *= (target + 200.0) / br as f64;
@@ -395,10 +418,10 @@ pub fn audio_digest(path: &Path, cancel: &Cancel) -> Result<String> {
     Ok(String::from_utf8_lossy(&out).trim().trim_start_matches("MD5=").to_string())
 }
 
-fn video_frames(path: &Path) -> Result<u64> {
+fn video_frames(path: &Path, rate: Rate) -> Result<u64> {
     let info = probe::probe(path)?;
     let v = info.video.context("输出文件没有视频轨")?;
-    Ok((v.duration.unwrap_or(info.duration) * spec::FPS as f64).round() as u64)
+    Ok((v.duration.unwrap_or(info.duration) * rate.fps()).round() as u64)
 }
 
 pub fn run(job: &ExportJob, cancel: &Cancel, on_progress: &dyn Fn(Progress)) -> Result<ExportResult> {
@@ -416,7 +439,10 @@ pub fn run(job: &ExportJob, cancel: &Cancel, on_progress: &dyn Fn(Progress)) -> 
             bail!("入点早于辅机位开机时间，请先自动同步或把入点往后调");
         }
     }
-    let dur = ((end - start) * spec::FPS as f64).floor() / spec::FPS as f64;
+    let mv = info.video.as_ref().with_context(|| format!("{} 没有视频轨", info.file_name))?;
+    let out = OutSpec { rate: job.fps.map(Rate::whole).unwrap_or_else(|| Rate::from_source(mv)), portrait: mv.portrait() };
+    let fps = out.rate.fps();
+    let dur = ((end - start) * fps).floor() / fps;
     if dur < 1.0 {
         bail!("裁切后的时长太短");
     }
@@ -461,7 +487,9 @@ pub fn run(job: &ExportJob, cancel: &Cancel, on_progress: &dyn Fn(Progress)) -> 
 
     let result = (|| -> Result<ExportResult> {
         let master = build_master(job, audio_src, &work, dur, &tracker, cancel)?;
-        let pl = plan(dur, job.max_kbps_720, job.kbps_1080);
+        let pl = plan(dur, job.max_kbps_720, job.kbps_1080, job.size_limit_mb, job.audio_kbps);
+        let limit = pl.limit_bytes_720;
+        let cs = |profile| CheckSpec { profile, portrait: out.portrait, rate: out.rate, audio_kbps: job.audio_kbps, limit_bytes: limit };
         let mut pending = Vec::new();
         for (ci, (src, label, k1, k2)) in cams.iter().enumerate() {
             let mut encs = Vec::new();
@@ -471,7 +499,7 @@ pub fn run(job: &ExportJob, cancel: &Cancel, on_progress: &dyn Fn(Progress)) -> 
             if job.want_1080 {
                 encs.push(Encode { profile: Profile::P1080, kbps: job.kbps_1080, tmp: work.join(format!("cam{ci}_1080.mp4")) });
             }
-            encode(job, src, &master, &work, &encs, dur, &tracker, (k1, k2), cancel)?;
+            encode(job, &out, src, &master, &work, &encs, dur, &tracker, (k1, k2), cancel)?;
             for e in encs {
                 pending.push((*src, *label, e));
             }
@@ -481,15 +509,15 @@ pub fn run(job: &ExportJob, cancel: &Cancel, on_progress: &dyn Fn(Progress)) -> 
         let n = pending.len() as f64;
         for (i, (src, label, mut e)) in pending.into_iter().enumerate() {
             let mut check_stage = tracker.stage("check");
-            let mut report = check::check(&e.tmp, e.profile, dur, cancel, |f| check_stage((i as f64 + f) / n))?;
+            let mut report = check::check(&e.tmp, &cs(e.profile), dur, cancel, |f| check_stage((i as f64 + f) / n))?;
             let mut attempts = 1;
-            while e.profile == Profile::P720 && report.size > spec::LIMIT_720_BYTES && attempts < 3 {
+            while let Some(l) = limit.filter(|&l| e.profile == Profile::P720 && report.size > l && attempts < 3) {
                 attempts += 1;
-                let ratio = spec::TARGET_720_BYTES as f64 / report.size as f64;
+                let ratio = spec::target_bytes(l) as f64 / report.size as f64;
                 e.kbps = ((e.kbps as f64 * ratio * 0.97) as u32).max(spec::MIN_720_VIDEO_KBPS);
                 let one = [Encode { profile: e.profile, kbps: e.kbps, tmp: e.tmp.clone() }];
-                encode(job, src, &master, &work, &one, dur, &tracker, ("retry1", "retry2"), cancel)?;
-                report = check::check(&e.tmp, e.profile, dur, cancel, |_| {})?;
+                encode(job, &out, src, &master, &work, &one, dur, &tracker, ("retry1", "retry2"), cancel)?;
+                report = check::check(&e.tmp, &cs(e.profile), dur, cancel, |_| {})?;
             }
             let stem = if dual { format!("{}_{}_{}", job.base_name, label, e.profile.suffix()) } else { format!("{}_{}", job.base_name, e.profile.suffix()) };
             let dest = unique_path(&job.out_dir, &stem, "mp4");
@@ -501,7 +529,7 @@ pub fn run(job: &ExportJob, cancel: &Cancel, on_progress: &dyn Fn(Progress)) -> 
 
         if dual && cams.len() > 1 {
             let digests = outputs.iter().map(|o| audio_digest(Path::new(&o.path), cancel)).collect::<Result<Vec<_>>>()?;
-            let frames = outputs.iter().map(|o| video_frames(Path::new(&o.path))).collect::<Result<Vec<_>>>()?;
+            let frames = outputs.iter().map(|o| video_frames(Path::new(&o.path), out.rate)).collect::<Result<Vec<_>>>()?;
             let same_audio = digests.windows(2).all(|w| w[0] == w[1]);
             let same_len = frames.windows(2).all(|w| w[0] == w[1]);
             let frame_list = frames.iter().map(|f| f.to_string()).collect::<Vec<_>>().join(" / ");
