@@ -1,0 +1,82 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+:root{--grad:linear-gradient(135deg,#ffb347,#ff3d81 50%,#7b5cff);--text:#eef0f6;--muted:#9aa0b4;--line:rgba(255,255,255,.08)}
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1200px;background:#07080d;color:var(--text);font-family:"Noto Sans SC","PingFang SC",sans-serif}
+.wrap{position:relative;overflow:hidden;padding:72px 72px 64px}
+.glow{position:absolute;border-radius:50%;filter:blur(120px);opacity:.35;z-index:0}
+.g1{width:620px;height:620px;background:#ff3d81;top:-260px;left:-200px}.g2{width:620px;height:620px;background:#7b5cff;top:900px;right:-260px}.g3{width:500px;height:500px;background:#3de1ff;bottom:-200px;left:-120px;opacity:.18}
+.z{position:relative;z-index:1}
+.hero{display:flex;align-items:center;gap:26px}.hero img{width:96px;height:96px}
+h1{font-size:64px;font-weight:900;letter-spacing:2px;background:var(--grad);-webkit-background-clip:text;color:transparent;line-height:1.1}
+.en{font-size:22px;letter-spacing:.3em;color:var(--muted);margin-top:6px}
+.tag{margin-top:36px;font-size:30px;font-weight:700}.tag b{background:var(--grad);-webkit-background-clip:text;color:transparent}
+.desc{margin-top:14px;font-size:19px;line-height:1.8;color:var(--muted);max-width:980px}
+.shot{margin-top:40px;border-radius:18px;overflow:hidden;border:1px solid rgba(255,255,255,.12);box-shadow:0 40px 80px rgba(0,0,0,.6),0 0 0 1px rgba(255,61,129,.15)}
+.shot img{display:block;width:100%}
+h2{margin:64px 0 24px;font-size:30px;font-weight:800;display:flex;align-items:center;gap:14px}
+h2:before{content:"";width:8px;height:30px;border-radius:4px;background:var(--grad)}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.card{background:rgba(255,255,255,.035);border:1px solid var(--line);border-radius:16px;padding:24px}
+.card .ic{width:44px;height:44px;border-radius:12px;background:var(--grad);display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:900;color:#fff}
+.card h3{margin-top:16px;font-size:20px}.card p{margin-top:8px;font-size:15px;line-height:1.7;color:var(--muted)}
+.flow{display:flex;gap:10px;align-items:stretch}
+.step{flex:1;text-align:center;background:rgba(255,255,255,.035);border:1px solid var(--line);border-radius:16px;padding:22px 10px}
+.step i{display:inline-flex;width:38px;height:38px;border-radius:50%;background:var(--grad);align-items:center;justify-content:center;font-style:normal;font-weight:900}
+.step b{display:block;margin-top:12px;font-size:18px}.step span{display:block;margin-top:6px;font-size:13px;color:var(--muted);line-height:1.6}
+.arrow{align-self:center;color:#ff3d81;font-size:22px}
+.two{display:grid;grid-template-columns:1.1fr .9fr;gap:22px;align-items:start}
+.two img{width:100%;border-radius:16px;border:1px solid var(--line)}
+table{width:100%;border-collapse:collapse;font-size:15px;background:rgba(255,255,255,.035);border-radius:16px;overflow:hidden}
+td,th{padding:13px 16px;border-bottom:1px solid var(--line);text-align:left}th{color:var(--muted);font-weight:500;width:34%}
+tr:last-child td,tr:last-child th{border-bottom:0}
+.contact{margin-top:64px;display:flex;gap:30px;align-items:center;padding:30px;border-radius:20px;background:linear-gradient(135deg,rgba(255,179,71,.12),rgba(255,61,129,.12),rgba(123,92,255,.12));border:1px solid rgba(255,61,129,.25)}
+.contact img{width:170px;height:170px;border-radius:14px;background:#fff;padding:8px}
+.contact .ad{font-size:24px;font-weight:700;line-height:1.6}.contact .meta{margin-top:12px;color:var(--muted);font-size:16px;line-height:1.8}
+.foot{margin-top:28px;text-align:center;color:var(--muted);font-size:14px}
+</style></head><body><div class="wrap">
+<div class="glow g1"></div><div class="glow g2"></div><div class="glow g3"></div>
+<div class="z">
+<div class="hero"><img src="../public/logo.svg"><div><h1>一键快压</h1><div class="en">EASYPRESS</div></div></div>
+<div class="tag">单机位直接压，<b>双机位一键音画同步</b></div>
+<div class="desc">导入素材 → 按音频波形自动对齐两个机位 → 时间线上播放、统一掐头去尾 → 一键压制 720P / 1080P MP4，并逐项自动自检。全程离线，适用于讲座、会议、访谈、演出、课程等各类拍摄。</div>
+<div class="shot"><img src="images/ui-main.png"></div>
+
+<h2>核心功能</h2>
+<div class="grid">
+<div class="card"><div class="ic">⇄</div><h3>音频一键同步</h3><p>比对两条音轨波形，精度 1 毫秒内，按整帧对齐；自动检查首尾，修正相机时钟漂移。</p></div>
+<div class="card"><div class="ic">✂</div><h3>时间线剪切</h3><p>两路视频 + 两路音频同屏显示，像剪辑软件一样播放、逐帧定位，一组入出点统一裁切。</p></div>
+<div class="card"><div class="ic">≡</div><h3>输出完全一致</h3><p>双机位输出帧数完全相同、音频逐字节一致，自检报告逐项确认。</p></div>
+<div class="card"><div class="ic">◎</div><h3>AI 人声降噪</h3><p>去除空调、风扇、电流声等环境噪音，三档强度，可试听对比；支持响度标准化。</p></div>
+<div class="card"><div class="ic">✓</div><h3>自动自检</h3><p>格式、分辨率、帧率、码率、大小上限、完整解码逐项检查，并生成自检报告。</p></div>
+<div class="card"><div class="ic">⚡</div><h3>导入即预览</h3><p>不生成代理文件，MP4 / MOV / MXF 导入即可拖动查看、流畅播放；最终压制始终使用原始素材。</p></div>
+<div class="card"><div class="ic">◐</div><h3>智能识别首尾</h3><p>离线语音识别开场语、结束语和拍手 / 打板声，关键词可自定义，结果供人工复核。</p></div>
+<div class="card"><div class="ic">▣</div><h3>灵活输出</h3><p>大小上限 100MB–2GB 或不限，帧率跟随源或 25 / 30 / 50fps，音频 128k / 192k，竖拍输出竖屏。</p></div>
+<div class="card"><div class="ic">⌂</div><h3>离线跨平台</h3><p>压制引擎、降噪与语音模型全部内置，无需联网；支持 macOS（Apple 芯片 / Intel）与 Windows 64 位。</p></div>
+</div>
+
+<h2>使用流程</h2>
+<div class="flow">
+<div class="step"><i>1</i><b>导入</b><span>拖入主机位<br>辅机位可选</span></div><div class="arrow">›</div>
+<div class="step"><i>2</i><b>同步</b><span>一键按音频<br>对齐机位</span></div><div class="arrow">›</div>
+<div class="step"><i>3</i><b>剪切</b><span>播放复核<br>设置入出点</span></div><div class="arrow">›</div>
+<div class="step"><i>4</i><b>压制</b><span>选择机位<br>与输出规格</span></div><div class="arrow">›</div>
+<div class="step"><i>5</i><b>自检</b><span>逐项检查<br>直接交付</span></div>
+</div>
+
+<h2>输出规格</h2>
+<div class="two">
+<table>
+<tr><th>封装 / 编码</th><td>MP4 · H.264 · AAC 48kHz 立体声</td></tr>
+<tr><th>分辨率</th><td>720P（默认）/ 1080P，竖拍自动输出竖屏</td></tr>
+<tr><th>大小上限</th><td>100MB–2GB 或不限（默认 300MB），码率按时长自动计算</td></tr>
+<tr><th>帧率</th><td>跟随源（默认）或 25 / 30 / 50fps 恒定帧率</td></tr>
+<tr><th>音频码率</th><td>128k / 192k，严格按设定输出</td></tr>
+<tr><th>输入格式</th><td>MP4、MOV、MXF 等常见格式，支持 H.264 / H.265 / 10bit</td></tr>
+<tr><th>压制模式</th><td>高画质（两遍编码）/ 快速（单遍编码）</td></tr>
+</table>
+<img src="images/ui-output.png">
+</div>
+
+<div class="contact"><img src="../src/assets/wechat.jpg"><div><div class="ad">有视频制作、AI 软件开发或教育资源制作需求，<br>都可以联系大萌工作室哦</div><div class="meta">出品方：大萌工作室<br>微信扫码联系</div></div></div>
+<div class="foot">一键快压 EasyPress · 大萌工作室出品</div>
+</div></div></body></html>
